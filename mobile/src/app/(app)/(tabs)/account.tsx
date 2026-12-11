@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { Alert, Linking, Platform, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Body, Button, Card, ErrorText, Field, Screen, Title } from "@/components/ui";
+import { BackBar, Body, Button, Card, ErrorText, Field, Screen, Title } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useTheme } from "@/lib/theme";
@@ -32,6 +32,7 @@ export default function Account() {
 
   return (
     <Screen narrow>
+      <BackBar />
       <Title sub={user?.email}>{user?.name ?? "Account"}</Title>
       <Card style={{ marginBottom: 14 }}>
         <Body muted>Plan</Body>

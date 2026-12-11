@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Empty, ErrorText, Title } from "@/components/ui";
+import { BackBar, Empty, ErrorText, Title } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useTheme } from "@/lib/theme";
 
@@ -21,6 +21,7 @@ export default function Favorites() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: t.bg }} edges={["top", "left", "right"]}>
+      <BackBar />
       <View style={{ padding: 20, paddingBottom: 4 }}><Title sub="Chats you've starred on the website or here.">Favorites</Title></View>
       <ErrorText>{error}</ErrorText>
       <FlatList data={items ?? []} keyExtractor={f => f.id}

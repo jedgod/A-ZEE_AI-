@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { Alert, FlatList, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Button, Card, Empty, ErrorText, Field, Title } from "@/components/ui";
+import { BackBar, Button, Card, Empty, ErrorText, Field, Title } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useTheme } from "@/lib/theme";
 
@@ -32,6 +32,7 @@ export default function Library() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: t.bg }} edges={["top", "left", "right"]}>
+      <BackBar />
       <FlatList
         data={items ?? []} keyExtractor={p => p.id} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, gap: 10 }}
         ListHeaderComponent={<View>

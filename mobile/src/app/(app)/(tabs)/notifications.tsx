@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { FlatList, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Button, Empty, ErrorText, Title } from "@/components/ui";
+import { BackBar, Button, Empty, ErrorText, Title } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useTheme } from "@/lib/theme";
 
@@ -21,6 +21,7 @@ export default function Notifications() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: t.bg }} edges={["top", "left", "right"]}>
+      <BackBar />
       <View style={{ padding: 20, paddingBottom: 8 }}>
         <Title sub={unread ? `${unread} unread` : "You're all caught up."}>Alerts</Title>
         {unread > 0 && <Button title="Mark all read" variant="outline" onPress={() => mark({ all: true })} />}

@@ -1,7 +1,21 @@
 import type { ReactNode } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps, type ViewStyle } from "react-native";
+import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "@/lib/theme";
+
+/** "←" at the top of a page that has no header of its own: goes back, or to the chat if there is nothing behind it. */
+export function BackBar({ label = "Back" }: { label?: string }) {
+  const t = useRouter();
+  const c = useTheme();
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={10} onPress={() => (t.canGoBack() ? t.back() : t.replace("/"))}
+      style={{ flexDirection: "row", alignItems: "center", alignSelf: "flex-start", paddingHorizontal: 12, paddingTop: 8, paddingBottom: 4 }}>
+      <Text style={{ color: c.ink, fontSize: 30, lineHeight: 32 }}>{"\u2190"}</Text>
+      <Text style={{ color: c.ink, fontSize: 16, marginLeft: 8 }}>{label}</Text>
+    </Pressable>
+  );
+}
 
 /** A scrolling, keyboard-aware page. `narrow` keeps forms readable on tablets. */
 export function Screen({ children, narrow = false, scroll = true, edges }: { children: ReactNode; narrow?: boolean; scroll?: boolean; edges?: ("top" | "bottom" | "left" | "right")[] }) {
