@@ -24,7 +24,7 @@ type Native = {
   composeText(m: { notes: string; kind: "email" | "message"; tone: "professional" | "casual" }): Promise<string>;
 };
 
-export type AutopilotMode = "off" | "selected" | "draft";
+export type AutopilotMode = "off" | "selected" | "draft" | "auto";
 export type AutopilotDraft = { sender: string; app: string; message: string; reply: string; warning: string; canSend: boolean };
 export type AutopilotContact = { name: string; kind: "friend" | "professional" };
 export type Autopilot = {
@@ -32,7 +32,7 @@ export type Autopilot = {
   digestMinutes: number; notificationAccess: boolean; listenerConnected: boolean; apps: string[]; contacts: AutopilotContact[];
 };
 export type AutopilotChange = Omit<Autopilot, "notificationAccess" | "listenerConnected" | "apps">;
-export type AutopilotLogEntry = { t: number; action: "drafted" | "handed" | "dismissed" | "skipped" | "error"; sender: string; note: string; reply: string };
+export type AutopilotLogEntry = { t: number; action: "drafted" | "handed" | "sent" | "dismissed" | "skipped" | "error"; sender: string; note: string; reply: string };
 
 // Only Android has the keyboard. Elsewhere (iOS, web) and in Expo Go (no native module) everything is a safe no-op.
 const native: Native | null = Platform.OS === "android" ? requireOptionalNativeModule<Native>("AzLinqext") : null;

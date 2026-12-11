@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AppState, Linking, PermissionsAndroid, Platform, Pressable, Share, Text, TextInput, View } from "react-native";
+import { Alert, AppState, Linking, PermissionsAndroid, Platform, Pressable, Share, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Body, Button, Card, ErrorText, Screen, Title } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
@@ -13,10 +13,11 @@ import {
 const MODES: { key: AutopilotMode; title: string; sub: string }[] = [
   { key: "off", title: "Off", sub: "AZLinqext reads nothing and drafts nothing." },
   { key: "selected", title: "Draft for selected conversations", sub: "It drafts replies only for the conversations you list below." },
-  { key: "draft", title: "Draft for all supported conversations", sub: "It drafts a reply for every one-to-one message in WhatsApp, Telegram, Signal and SMS. Group chats are skipped." },
+  { key: "draft", title: "Draft for all conversations", sub: "It drafts a reply for every one-to-one message in any app: chats, SMS/MMS, email and anything else you can reply to from a notification. Group chats are skipped. You approve each one." },
+  { key: "auto", title: "Reply automatically (no approval)", sub: "Same conversations, but a reply that passes the safety checks is sent for you straight away. Anything that doesn't pass becomes a draft for you to review." },
 ];
 const INTERVALS = [{ m: 0, label: "Off" }, { m: 15, label: "About 15 min" }, { m: 30, label: "About 30 min" }, { m: 60, label: "About 1 hr" }, { m: 120, label: "About 2 hr" }, { m: 240, label: "About 4 hr" }];
-const LABEL: Record<string, string> = { drafted: "Draft ready", handed: "Reply handed to app", dismissed: "Dismissed", skipped: "Skipped", error: "Problem" };
+const LABEL: Record<string, string> = { drafted: "Draft ready", handed: "Reply handed to app", sent: "Sent automatically", dismissed: "Dismissed", skipped: "Skipped", error: "Problem" };
 
 /** Autopilot is a draft-and-review assistant: it writes replies and you decide what is sent, from the review screen. */
 export default function AutopilotScreen() {
@@ -57,6 +58,12 @@ export default function AutopilotScreen() {
 
   async function chooseMode(mode: AutopilotMode) {
     if (mode === ap!.mode) return;
+    if (mode === "auto") {
+      const agreed = await new Promise<boolean>(resolve => Alert.alert("Send replies without asking you?",
+        "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation every 5 minutes and 30 a day. Everything it sends is listed in the activity log below. Pause or switch it off here at any time.",
+        [{ text: "Cancel", style: "cancel", onPress: () => resolve(false) }, { text: "Turn on automatic replies", style: "destructive", onPress: () => resolve(true) }], { cancelable: true, onDismiss: () => resolve(false) }));
+      if (!agreed) return;
+    }
     if (mode !== "off") {
       if (!ready) { setError("First turn on AI replies and connect the keyboard (AZLinqext keyboard screen)."); return; }
       if (Platform.OS === "android" && Platform.Version >= 33) await PermissionsAndroid.request("android.permission.POST_NOTIFICATIONS" as never).catch(() => null);
@@ -96,7 +103,7 @@ export default function AutopilotScreen() {
 
   return (
     <Screen narrow edges={["left", "right"]}>
-      <Text style={{ color: t.muted, fontSize: 13, marginBottom: 10 }}>AZLinqext writes drafts. You review each one and decide what is sent.</Text>
+      <Text style={{ color: t.muted, fontSize: 13, marginBottom: 10 }}>{ap.mode === "auto" ? "Automatic replies are ON: safe replies are sent for you, and everything is logged below. Anything unsafe becomes a draft." : "AZLinqext writes drafts. You review each one and decide what is sent."}</Text>
       <ErrorText>{error}</ErrorText>
 
       {!ready ? (
@@ -108,7 +115,7 @@ export default function AutopilotScreen() {
       ) : null}
 
       <Card style={{ marginBottom: 14, opacity: ready ? 1 : 0.5 }}>
-        {heading("Draft mode")}
+        {heading("Autopilot mode")}
         {MODES.map(m => {
           const sel = ap.mode === m.key;
           return (
@@ -123,10 +130,10 @@ export default function AutopilotScreen() {
             </Pressable>
           );
         })}
-        <Body muted style={{ marginTop: 6 }}>Every draft opens for review. AZLinqext never sends a message by itself.</Body>
+        <Body muted style={{ marginTop: 6 }}>{ap.mode === "auto" ? "Safe replies are sent without asking. Drafts that fail a safety check still open for review." : "Every draft opens for review. Nothing is sent unless you tap Send, or you choose automatic replies."}</Body>
         {on ? (
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 12 }}>
-            <Text style={{ color: ap.paused ? t.danger : t.ink, fontSize: 15, fontWeight: "700", flex: 1 }}>{ap.paused ? "Paused" : "Drafting active"}</Text>
+            <Text style={{ color: ap.paused ? t.danger : t.ink, fontSize: 15, fontWeight: "700", flex: 1 }}>{ap.paused ? "Paused" : ap.mode === "auto" ? "Automatic replies active" : "Drafting active"}</Text>
             <Button title={ap.paused ? "Resume" : "Pause"} variant="outline" onPress={() => void save({ paused: !ap.paused })} style={{ minHeight: 40, paddingVertical: 8 }} />
           </View>
         ) : null}
@@ -138,7 +145,7 @@ export default function AutopilotScreen() {
           {heading("Message access")}
           {row("Android permission", ap.notificationAccess, "Granted", "Not granted")}
           {row("Listener", ap.listenerConnected, "Connected", ap.notificationAccess ? "Not connected" : "Off")}
-          <Body muted style={{ marginTop: 6 }}>Apps: {ap.apps.join(", ")}.</Body>
+          <Body muted style={{ marginTop: 6 }}>Works with any app that shows a message or email notification, or lets you reply from it, including {ap.apps.join(", ")}. One-way alerts such as banking and promotions are not read.</Body>
           <Body muted style={{ marginTop: 6 }}>AZLinqext works from message notifications, so it may only see a preview of long messages. Android can disconnect the listener even after you grant access. If it says Not connected, switch access off and on again.</Body>
           <Button title="Manage access" variant={ap.notificationAccess ? "outline" : "primary"} onPress={() => void openNotificationAccess()} style={{ marginTop: 10 }} />
           {!ap.notificationAccess ? <Button title="Switch greyed out? Open App info" variant="ghost" onPress={() => void openAppInfo()} /> : null}
@@ -152,7 +159,7 @@ export default function AutopilotScreen() {
           {chip("Friendly", ap.defaultKind === "friend", () => void save({ defaultKind: "friend" }))}
           {chip("Professional", ap.defaultKind === "professional", () => void save({ defaultKind: "professional" }))}
         </View>
-        <Body muted style={{ marginVertical: 8 }}>Selected conversations are matched by the chat's name, in any supported app. Two chats with the same name can't be told apart, so use "all supported conversations" if that could happen.</Body>
+        <Body muted style={{ marginVertical: 8 }}>Selected conversations are matched by the chat's name, in any app. Two chats with the same name can't be told apart, so use "all conversations" if that could happen.</Body>
         {ap.contacts.map(c => (
           <View key={c.name} style={{ paddingVertical: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center" }}>

@@ -1,18 +1,13 @@
 package expo.modules.azlinqext.ai
 
 /**
- * The messaging apps where the AI bar appears. In every other app (including A-Zee itself) AZLinqext is just a plain
- * keyboard: no bar, no reading of text, no network calls. Matching is exact on the package name the app reports, so a
- * look-alike package never qualifies.
+ * Where the AI bar appears: every app (messaging, email, SMS, notes, browsers' text boxes and so on) except A-Zee itself,
+ * where AZLinqext is just a plain keyboard. What is still never read is decided per text box by [FieldPolicy]: passwords,
+ * email addresses, web addresses, names, numbers and incognito fields stay AI-free in every app.
  */
 object SupportedApps {
-    val packages: Set<String> = setOf(
-        "com.whatsapp", "com.whatsapp.w4b",                                        // WhatsApp, WhatsApp Business
-        "com.linkedin.android", "com.linkedin.android.lite",                       // LinkedIn, LinkedIn Lite
-        "org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", // Telegram, Telegram (web build), Telegram X
-        "org.thoughtcrime.securesms",                                              // Signal
-        "com.google.android.apps.messaging",                                       // Google Messages (SMS/RCS)
-    )
+    /** A-Zee's own package name: the app that hosts the keyboard never gets the AI bar. */
+    const val OWN_PACKAGE = "com.azee.app"
 
-    fun supports(packageName: String?): Boolean = packageName != null && packageName in packages
+    fun supports(packageName: String?): Boolean = !packageName.isNullOrBlank() && packageName != OWN_PACKAGE
 }

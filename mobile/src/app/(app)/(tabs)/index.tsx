@@ -336,10 +336,10 @@ export default function ChatScreen() {
     } finally { setSending(false); }
   }
 
-  const empty = (
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, minHeight: 240 }}>
+  // Stays put behind the chat: messages and scan results scroll over it, and touches pass through.
+  const watermark = (
+    <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center" }}>
       <Logo size={64} color={C.watermark} />
-      {tab === "imagine" ? <Text style={{ color: C.muted, fontSize: SIZE.chip, textAlign: "center", marginTop: 24 }}>Image and video creation is coming to the app soon.</Text> : null}
     </View>
   );
 
@@ -383,11 +383,11 @@ export default function ChatScreen() {
 
         {/* Chat body (kept mounted while on Imagine so a half-written message isn't lost) */}
         <View style={{ flex: 1, display: tab === "imagine" ? "none" : "flex" }}>
+        {watermark}
         <FlatList
           ref={list} data={messages} keyExtractor={(_, i) => String(i)} keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 14, gap: 14, flexGrow: 1 }}
           onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
-          ListEmptyComponent={empty}
           renderItem={({ item, index }) => {
             const mine = item.role === "user";
             return (

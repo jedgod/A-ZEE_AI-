@@ -136,19 +136,21 @@ class KeyboardLogicTest {
     }
 }
 
-/** The AI bar appears only in the supported messaging apps. */
+/** The AI bar appears in every app except A-Zee itself; what stays private is decided per text box by FieldPolicy. */
 class SupportedAppsTest {
-    @Test fun theMessagingAppsAreSupported() {
-        listOf("com.whatsapp", "com.whatsapp.w4b", "com.linkedin.android", "org.telegram.messenger", "org.thoughtcrime.securesms", "com.google.android.apps.messaging")
+    @Test fun messagingEmailAndEveryOtherAppIsSupported() {
+        listOf("com.whatsapp", "com.linkedin.android", "org.telegram.messenger", "com.google.android.apps.messaging", "com.samsung.android.messaging",
+            "com.google.android.gm", "com.microsoft.office.outlook", "com.android.chrome", "com.google.android.keep")
             .forEach { assertTrue(it, expo.modules.azlinqext.ai.SupportedApps.supports(it)) }
     }
-    @Test fun everythingElseIsNot_includingA_ZeeItself() {
-        listOf("com.azee.app", "com.android.chrome", "com.google.android.gm", "com.samsung.android.messaging", "android", "")
-            .forEach { assertFalse(it, expo.modules.azlinqext.ai.SupportedApps.supports(it)) }
+    @Test fun a_ZeeItselfAndMissingPackagesAreNot() {
+        listOf("com.azee.app", "", "  ").forEach { assertFalse(it, expo.modules.azlinqext.ai.SupportedApps.supports(it)) }
         assertFalse(expo.modules.azlinqext.ai.SupportedApps.supports(null))
     }
-    @Test fun lookAlikePackagesNeverQualify() {
-        listOf("com.whatsapp.fake", "com.whatsapp ", "COM.WHATSAPP", "evil.com.whatsapp", "com.linkedin.android.evil")
-            .forEach { assertFalse(it, expo.modules.azlinqext.ai.SupportedApps.supports(it)) }
+    @Test fun passwordAndAddressFieldsStayAiFreeInEveryApp() {
+        val text = android.text.InputType.TYPE_CLASS_TEXT
+        assertFalse(expo.modules.azlinqext.ai.FieldPolicy.aiAllowed(text or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD, 0))
+        assertFalse(expo.modules.azlinqext.ai.FieldPolicy.aiAllowed(text or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, 0))
+        assertTrue(expo.modules.azlinqext.ai.FieldPolicy.aiAllowed(text or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0))
     }
 }

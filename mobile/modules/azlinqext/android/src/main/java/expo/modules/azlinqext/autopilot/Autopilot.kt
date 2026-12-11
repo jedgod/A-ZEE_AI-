@@ -24,8 +24,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Chat and SMS apps AZLinqext may read notifications from. Matching is exact on the package name. Banking, email and
- * every other app are never read.
+ * Apps with a friendly name. AZLinqext may read message notifications from every app (see [AutopilotPolicy.worthReading]), but
+ * only from conversations that pass the safety rules: codes, credentials, money and similar are never processed, and group chats are skipped.
  */
 object AutopilotApps {
     val labels: Map<String, String> = linkedMapOf(
@@ -33,6 +33,29 @@ object AutopilotApps {
         "org.thoughtcrime.securesms" to "Signal", "com.google.android.apps.messaging" to "Google Messages", "com.samsung.android.messaging" to "Samsung Messages", "com.android.mms" to "Messages",
     )
     val packages: Set<String> get() = labels.keys
+}
+
+/**
+ * Limits for automatic replies, so two auto-repliers can't talk to each other forever and nothing is sent in a burst:
+ * one automatic reply per conversation every 5 minutes, and at most 30 in any 24 hours. In memory; resets with the app process.
+ */
+object AutoSendLimiter {
+    const val PER_CONVERSATION_MS = 5 * 60_000L
+    const val MAX_PER_DAY = 30
+    private val lastBySender = HashMap<String, Long>()
+    private val sent = ArrayDeque<Long>()
+
+    @Synchronized fun allow(sender: String, now: Long): Boolean {
+        while (sent.isNotEmpty() && now - sent.first() > 24 * 3_600_000L) sent.removeFirst()
+        val key = AutopilotPolicy.norm(sender)
+        val last = lastBySender[key]
+        if (last != null && now - last < PER_CONVERSATION_MS) return false
+        if (sent.size >= MAX_PER_DAY) return false
+        lastBySender[key] = now; sent.addLast(now)
+        if (lastBySender.size > 500) lastBySender.entries.removeAll { now - it.value > PER_CONVERSATION_MS }
+        return true
+    }
+    @Synchronized fun reset() { lastBySender.clear(); sent.clear() }
 }
 
 /** A reply waiting for the user's review. Held in memory only; if the app process ends, the draft expires. */
@@ -114,6 +137,18 @@ object Notifier {
         return true
     }
 
+    /**
+     * Automatic reply: only reached from the listener, only when the user chose AUTO mode, and only for a reply that passed the
+     * send checks (one-to-one, not sensitive, no invented details, rate limits). Always logged so the user can see it.
+     */
+    fun autoSend(ctx: Context, action: Notification.Action, sender: String, reply: String, appLabel: String): Boolean {
+        val body = reply.trim()
+        if (body.isEmpty()) return false
+        if (!handOver(ctx, action, body)) return false
+        AutopilotStore.get(ctx).log("sent", sender, "Sent automatically in $appLabel", body)
+        return true
+    }
+
     /** Forgets every pending draft and removes their notifications (used when the user switches Autopilot off). */
     fun clearAll(ctx: Context) {
         val ids = synchronized(drafts) { drafts.keys.toList().also { drafts.clear() } }
@@ -127,7 +162,7 @@ object Notifier {
     }
 }
 
-/** Reads message notifications from supported chat apps and writes a draft for review, according to the user's chosen mode. */
+/** Reads message notifications and writes a draft for review (or, in AUTO mode, a reply that goes out by itself), according to the user's chosen mode. */
 class AzNotificationListener : NotificationListenerService() {
     private val pool = Executors.newSingleThreadExecutor()
     private val seen = LinkedHashSet<String>()
@@ -140,12 +175,14 @@ class AzNotificationListener : NotificationListenerService() {
     }
 
     private fun handle(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName || sbn.packageName !in AutopilotApps.packages) return
+        if (sbn.packageName == packageName) return
         val store = AutopilotStore.get(this)
         val settings = store.load()
         if (settings.mode == AutopilotMode.OFF || settings.paused) return
         val n = sbn.notification
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0 || n.category == Notification.CATEGORY_CALL || n.category == Notification.CATEGORY_PROGRESS) return
+        val action = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
+        if (!AutopilotPolicy.worthReading(sbn.packageName in AutopilotApps.packages, n.category, action != null)) return
         val msg = parse(n.extras) ?: return
         val now = System.currentTimeMillis()
         if (msg.timeMs > 0 && now - msg.timeMs > 10 * 60_000L) return                     // an old notification being re-posted
@@ -153,7 +190,6 @@ class AzNotificationListener : NotificationListenerService() {
         synchronized(seen) { if (!seen.add(key)) return; if (seen.size > 300) seen.remove(seen.first()) }
         if (AutopilotPolicy.decide(settings, Incoming(msg.sender, msg.text, msg.isGroup)) is Decision.Ignore) return
         RecentInbox.add(msg.sender, msg.text, now)
-        val action = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
         val pkg = sbn.packageName
         pool.execute { try { process(msg, action, pkg) } catch (_: Throwable) { } }
     }
@@ -169,10 +205,14 @@ class AzNotificationListener : NotificationListenerService() {
         val current = store.load()                                                           // the user may have paused or switched it off meanwhile
         if (current.mode == AutopilotMode.OFF || current.paused) return
         val warning = if (AutopilotPolicy.draftAddsNoDetails(msg.text, reply)) "" else "This draft mentions details that were not in their message. Check them before sending."
-        val label = AutopilotApps.labels[packageName] ?: "the chat app"
+        val label = AutopilotApps.labels[packageName] ?: appLabel(packageName)
+        val canSendNow = decision.auto && current.mode == AutopilotMode.AUTO && action != null && warning.isEmpty() && AutoSendLimiter.allow(msg.sender, System.currentTimeMillis())
+        if (canSendNow && Notifier.autoSend(this, action!!, msg.sender, reply, label)) return
         store.log("drafted", msg.sender, "Draft ready · $label")
         Notifier.postDraft(this, PendingDraft(Notifier.newId(), action, msg.sender, msg.text, reply, packageName, label, warning))
     }
+
+    private fun appLabel(pkg: String): String = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { "the app" }
 
     data class Parsed(val sender: String, val text: String, val timeMs: Long, val isGroup: Boolean)
 

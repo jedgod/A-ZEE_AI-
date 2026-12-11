@@ -33,9 +33,9 @@ export function ChatList({ onOpen, selectedId, refreshKey, theme, compact }: { o
         ListEmptyComponent={chats === null ? <Empty>Loading…</Empty> : <Empty>No chats yet. Start one in the Chat tab.</Empty>}
         renderItem={({ item }) => (
           <Pressable accessibilityRole="button" accessibilityLabel={`Open chat ${item.title}`} onPress={() => onOpen(item.id)} onLongPress={() => remove(item)}
-            style={{ paddingVertical: compact ? 5 : 12, paddingHorizontal: 14, borderBottomColor: t.line, borderBottomWidth: 1, backgroundColor: item.id === selectedId ? t.card : "transparent" }}>
-            <Text numberOfLines={1} style={{ color: t.ink, fontSize: compact ? 11.5 : 16, fontWeight: "600" }}>{item.title}</Text>
-            <Text style={{ color: t.muted, fontSize: compact ? 9.5 : 12, marginTop: compact ? 0 : 2 }}>{item.mode} · {new Date(item.updatedAt).toLocaleDateString()}</Text>
+            style={{ paddingVertical: compact ? 10 : 12, paddingHorizontal: 14, borderBottomColor: t.line, borderBottomWidth: 1, backgroundColor: item.id === selectedId ? t.card : "transparent" }}>
+            <Text numberOfLines={1} style={{ color: t.ink, fontSize: compact ? 14 : 16, fontWeight: "600" }}>{item.title}</Text>
+            <Text style={{ color: t.muted, fontSize: 12, marginTop: 2 }}>{item.mode} · {new Date(item.updatedAt).toLocaleDateString()}</Text>
           </Pressable>
         )}
       />

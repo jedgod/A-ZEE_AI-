@@ -4,12 +4,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Autopilot only ever drafts. A draft opens in a review screen, and nothing is handed to a chat app until the user taps Send there.
- * OFF: nothing. SELECTED: draft only for the conversations the user listed. DRAFT: draft for every supported one-to-one conversation.
- * (Older saved choices of "everyone" are read as DRAFT, so an upgrade can never leave anything sending by itself.)
+ * OFF: nothing. SELECTED: draft only for the conversations the user listed. DRAFT: draft for every one-to-one conversation.
+ * A draft opens in a review screen, and nothing is handed to the app until the user taps Send there.
+ * AUTO: like DRAFT, but a reply that passes every safety check is sent without waiting for approval; anything that does not
+ * pass becomes an ordinary draft. AUTO is only ever set by the user choosing it (older saved choices of "everyone" are read as DRAFT).
  */
 enum class AutopilotMode(val key: String) {
-    OFF("off"), SELECTED("selected"), DRAFT("draft");
+    OFF("off"), SELECTED("selected"), DRAFT("draft"), AUTO("auto");
     companion object { fun of(key: String?) = values().firstOrNull { it.key == key } ?: if (key == "everyone") DRAFT else OFF }
 }
 
@@ -54,8 +55,8 @@ data class Incoming(val sender: String, val text: String, val isGroup: Boolean)
 sealed class Decision {
     /** Do nothing, and do not send the text anywhere. */
     data class Ignore(val reason: String) : Decision()
-    /** Write a reply and show it for the user to review. */
-    data class Draft(val tone: String, val reason: String = "") : Decision()
+    /** Write a reply. It is shown for review, unless [auto] (the user chose automatic replies) and every send check passes. */
+    data class Draft(val tone: String, val reason: String = "", val auto: Boolean = false) : Decision()
 }
 
 object AutopilotPolicy {
@@ -86,8 +87,23 @@ object AutopilotPolicy {
         if (settings.mode == AutopilotMode.SELECTED && contact == null) return Decision.Ignore("not selected")
         if (msg.isGroup) return Decision.Ignore("group chat")
         val tone = (contact?.kind ?: settings.defaultKind).let { if (it == "professional") "professional" else "casual" }
-        return Decision.Draft(tone)
+        return Decision.Draft(tone, auto = settings.mode == AutopilotMode.AUTO && !looksAutomated(msg.sender))
     }
+
+    private val ROBOT = Regex("""(?i)no[-_ ]?reply|do[-_ ]?not[-_ ]?reply|notification|alert|verify""")
+
+    /** Short codes ("48123"), no-reply senders and the like: a robot on the other end. Never answered automatically. */
+    fun looksAutomated(sender: String): Boolean {
+        val s = sender.trim()
+        return (s.isNotEmpty() && s.length <= 6 && s.all { it.isDigit() }) || ROBOT.containsMatchIn(s)
+    }
+
+    /**
+     * Which notifications are worth reading: the known chat and SMS apps, and any other app whose notification is a message or an
+     * email, or that has a reply box (two-way). One-way alerts (promotions, banking, news) are never read. [category] is
+     * Notification.CATEGORY_MESSAGE ("msg") or CATEGORY_EMAIL ("email").
+     */
+    fun worthReading(known: Boolean, category: String?, hasReplyBox: Boolean) = known || hasReplyBox || category == "msg" || category == "email"
 
     private val NUM = Regex("""\d[\d:.,/-]*""")
     private val LINK = Regex("""(?i)https?://|www\.|[\w.+-]+@[\w-]+\.""")

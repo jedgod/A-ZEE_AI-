@@ -2,6 +2,7 @@ package expo.modules.azlinqext
 
 import expo.modules.azlinqext.autopilot.AutopilotMode
 import expo.modules.azlinqext.autopilot.AutopilotPolicy
+import expo.modules.azlinqext.autopilot.AutoSendLimiter
 import expo.modules.azlinqext.autopilot.AutopilotSettings
 import expo.modules.azlinqext.autopilot.Contact
 import expo.modules.azlinqext.autopilot.Decision
@@ -66,14 +67,55 @@ class AutopilotPolicyTest {
         assertEquals(0, back.digestMinutes)          // only the offered intervals are accepted
     }
 
-    /** Nothing may hand text to a chat app except the review screen's Send. Reads the source so a later change can't quietly add another path. */
-    @Test fun onlyTheReviewSendCanHandTextToAChatApp() {
+    /**
+     * Only two paths may hand text to another app: the review screen's Send, and the automatic reply the user chose (AUTO mode).
+     * Reads the source so a later change can't quietly add a third.
+     */
+    @Test fun onlyReviewSendAndTheChosenAutoReplyCanHandTextToAnotherApp() {
         val src = File("src/main/java/expo/modules/azlinqext/autopilot/Autopilot.kt").readText()
-        assertEquals("handOver is called once, from reviewSend", 1, Regex("""handOver\(ctx, action, body\)""").findAll(src).count())
-        assertEquals(2, Regex("handOver\\(").findAll(src).count()) // the definition and that one call
+        assertEquals("one call in reviewSend, one in autoSend", 2, Regex("""handOver\(ctx, action, body\)""").findAll(src).count())
+        assertEquals(3, Regex("handOver\\(").findAll(src).count()) // the definition and the two calls: reviewSend and autoSend
         val listener = src.substringAfter("class AzNotificationListener").substringBefore("class AutopilotReceiver")
-        assertFalse("the listener must not send", listener.contains("handOver") || listener.contains("reviewSend") || listener.contains("actionIntent"))
+        assertFalse("the listener must not hand text over itself", listener.contains("handOver") || listener.contains("reviewSend") || listener.contains("actionIntent"))
+        assertEquals("the listener reaches autoSend from one place", 1, Regex("""Notifier\.autoSend\(""").findAll(listener).count())
+        val before = listener.substringBefore("Notifier.autoSend(")
+        assertTrue("and only in AUTO mode", before.substringAfterLast("val canSendNow").contains("AutopilotMode.AUTO"))
         val module = File("src/main/java/expo/modules/azlinqext/AzLinqextModule.kt").readText()
         assertEquals(1, Regex("reviewSend\\(").findAll(module).count())
+        assertEquals("the app screens cannot trigger an automatic reply", 0, Regex("autoSend").findAll(module).count())
+    }
+
+    @Test fun autoModeSendsOnlyWhenTheUserChoseItAndNotToRobots() {
+        fun d(mode: AutopilotMode, sender: String = "Ama") = AutopilotPolicy.decide(settings(mode), msg(sender = sender)) as Decision.Draft
+        assertFalse(d(AutopilotMode.DRAFT).auto)
+        assertFalse(d(AutopilotMode.SELECTED, "Ama").auto)
+        assertTrue(d(AutopilotMode.AUTO).auto)
+        for (robot in listOf("48123", "no-reply@bank.com", "Account Alerts", "Verify")) assertFalse(robot, d(AutopilotMode.AUTO, robot).auto)
+        assertTrue(AutopilotPolicy.decide(settings(AutopilotMode.AUTO), msg(group = true)) is Decision.Ignore)
+        assertTrue(AutopilotPolicy.decide(settings(AutopilotMode.AUTO), msg(text = "Your code is 123456, verification code")) is Decision.Ignore)
+        assertEquals(AutopilotMode.AUTO, AutopilotMode.of("auto"))
+        assertEquals(AutopilotMode.DRAFT, AutopilotMode.of("everyone"))
+    }
+
+    @Test fun autoRepliesAreRateLimited() {
+        AutoSendLimiter.reset()
+        assertTrue(AutoSendLimiter.allow("Ama", 1_000))
+        assertFalse("same chat within 5 minutes", AutoSendLimiter.allow("ama", 1_000 + 60_000))
+        assertTrue("another chat is fine", AutoSendLimiter.allow("Kofi", 2_000))
+        assertTrue("the same chat after 5 minutes", AutoSendLimiter.allow("Ama", 1_000 + AutoSendLimiter.PER_CONVERSATION_MS + 1))
+        AutoSendLimiter.reset()
+        for (i in 1..AutoSendLimiter.MAX_PER_DAY) assertTrue(AutoSendLimiter.allow("chat$i", 10_000L + i))
+        assertFalse("daily cap", AutoSendLimiter.allow("one-more", 20_000))
+        assertTrue("the cap lifts after 24 hours", AutoSendLimiter.allow("one-more", 10_000L + 24 * 3_600_000L + 100))
+        AutoSendLimiter.reset()
+    }
+
+    @Test fun readsMessageAndEmailNotificationsFromAnyAppButNotOneWayAlerts() {
+        assertTrue(AutopilotPolicy.worthReading(true, null, false))      // a known chat app
+        assertTrue(AutopilotPolicy.worthReading(false, "msg", false))    // any app's message
+        assertTrue(AutopilotPolicy.worthReading(false, "email", false))  // any app's email
+        assertTrue(AutopilotPolicy.worthReading(false, null, true))      // anything with a reply box
+        assertFalse(AutopilotPolicy.worthReading(false, "promo", false))
+        assertFalse(AutopilotPolicy.worthReading(false, null, false))
     }
 }
