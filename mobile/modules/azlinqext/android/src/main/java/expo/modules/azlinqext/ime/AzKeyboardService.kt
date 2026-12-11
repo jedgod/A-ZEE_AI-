@@ -37,6 +37,7 @@ class AzKeyboardService : InputMethodService(), KeyboardView.Listener, Suggestio
     private val pool = Executors.newFixedThreadPool(2)
     private lateinit var api: ApiClient
     private lateinit var flow: SuggestionFlow
+    private lateinit var voice: VoiceInput
     private var view: KeyboardView? = null
 
     private var state = KeyboardState()
@@ -65,6 +66,15 @@ class AzKeyboardService : InputMethodService(), KeyboardView.Listener, Suggestio
         prefs = KeyboardPrefs(this)
         api = ApiClient(KeyboardStore.forContext(this))
         flow = SuggestionFlow(api, background = { pool.execute(it) }, onMain = { main.post(it) }, newId = { UUID.randomUUID().toString() }, ui = this)
+        voice = VoiceInput(this, object : VoiceInput.Callback {
+            override fun onListening() { view?.setListening(true); status("Listening… say what you want written, or what to change in the selected text", false) }
+            override fun onHeard(text: String) {
+                status("You said: “$text”", false)
+                flow.suggestFromVoice(text, editor.selectedText(), fieldAllowed && !prefs.barHidden, tone)
+            }
+            override fun onFailed(message: String) { status(message, true) }
+            override fun onStopped() { view?.setListening(false) }
+        })
     }
 
     override fun onCreateInputView(): View = KeyboardView(this, this).also { v ->
@@ -101,9 +111,9 @@ class AzKeyboardService : InputMethodService(), KeyboardView.Listener, Suggestio
     }
 
     /** Anything shown is dropped when the field or app changes, so a reply can never land somewhere it wasn't made for. */
-    override fun onFinishInputView(finishingInput: Boolean) { main.removeCallbacks(typingRunnable); flow.reset(); super.onFinishInputView(finishingInput) }
-    override fun onFinishInput() { main.removeCallbacks(typingRunnable); flow.reset(); super.onFinishInput() }
-    override fun onDestroy() { main.removeCallbacks(typingRunnable); flow.reset(); pool.shutdownNow(); super.onDestroy() }
+    override fun onFinishInputView(finishingInput: Boolean) { main.removeCallbacks(typingRunnable); voice.cancel(); flow.reset(); super.onFinishInputView(finishingInput) }
+    override fun onFinishInput() { main.removeCallbacks(typingRunnable); voice.cancel(); flow.reset(); super.onFinishInput() }
+    override fun onDestroy() { main.removeCallbacks(typingRunnable); voice.cancel(); flow.reset(); pool.shutdownNow(); super.onDestroy() }
 
     // ---- typing ----
 
@@ -180,6 +190,17 @@ class AzKeyboardService : InputMethodService(), KeyboardView.Listener, Suggestio
         val clip = getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
         if (clip.isNullOrBlank()) status("Nothing copied yet. Copy a message first", false)
         else flow.suggest(editor, clip, fieldAllowed, tone, variants, mode, language)
+    }
+
+    /** Tap to talk: the only place the microphone is ever opened. Tapping again stops it. */
+    override fun onSpeak() {
+        if (voice.listening) { voice.cancel(); status("Stopped listening", false); return }
+        if (!fieldAllowed) { status("AI replies are off in this kind of field", false); return }
+        features?.let { if (!it.consent.replyAssist) { status("Turn on AI replies in the A-Zee app first", true); return } }
+        if (!voice.hasPermission()) { status("Allow the microphone in the A-Zee app: AZLinqext keyboard, Microphone", true); return }
+        if (!voice.available()) { status("Voice input isn't available on this phone", true); return }
+        flow.reset() // anything shown for earlier text must not be insertable now
+        voice.start()
     }
 
     override fun onMode() {

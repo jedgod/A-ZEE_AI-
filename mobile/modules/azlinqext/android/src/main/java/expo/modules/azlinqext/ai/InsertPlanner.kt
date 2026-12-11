@@ -8,7 +8,7 @@ interface EditorPort {
     fun commit(text: String): Boolean
 }
 
-enum class SourceKind { SELECTION, BEFORE_CURSOR, CLIPBOARD }
+enum class SourceKind { SELECTION, BEFORE_CURSOR, CLIPBOARD, SPOKEN }
 
 /** The text a suggestion was made from, and where it came from. */
 data class Draft(val kind: SourceKind, val text: String)
@@ -40,7 +40,7 @@ object InsertPlanner {
                 if (!editor.deleteSurrounding(draft.text.length, 0)) return InsertOutcome.FAILED
                 if (editor.commit(text)) InsertOutcome.INSERTED else InsertOutcome.FAILED
             }
-            SourceKind.CLIPBOARD -> if (editor.commit(text)) InsertOutcome.INSERTED else InsertOutcome.FAILED
+            SourceKind.CLIPBOARD, SourceKind.SPOKEN -> if (editor.commit(text)) InsertOutcome.INSERTED else InsertOutcome.FAILED // nothing in the field is replaced
         }
     }
 }

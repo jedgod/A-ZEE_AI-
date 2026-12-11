@@ -312,3 +312,69 @@ class ModesTest {
         assertTrue(ui.isError); assertTrue(ui.replies.isEmpty()); assertEquals(0, e.writes)
     }
 }
+
+/** The Speak button: tap to talk, the spoken instruction becomes a request, and nothing is typed until the user taps the result. */
+class VoiceInstructionTest {
+    private val withCompose = ENTITLEMENTS_JSON.replace("\"personalized\":true", "\"personalized\":true,\"modes\":[\"reply\",\"compose\"]")
+    private val replyOk = """{"data":{"requestId":"r","tier":"plus","replies":["Hi Sam, I'll be about ten minutes late."],"insertRequiresUserAction":true}}"""
+
+    private fun setup(entitlements: String, vararg script: () -> expo.modules.azlinqext.ai.HttpResult): Triple<SuggestionFlow, RecordingUi, FakeTransport> {
+        val (store, _) = tempStore(); store.saveLink(link()); store.saveInstallId("d".repeat(32))
+        val transport = FakeTransport((listOf(ok("""{"data":$entitlements}""")) + script).toMutableList())
+        val ui = RecordingUi()
+        val flow = SuggestionFlow(ApiClient(store, transport, { 1_000_000 }, 0), { it() }, { it() }, { "id-voice" }, ui)
+        flow.refreshEntitlements()
+        return Triple(flow, ui, transport)
+    }
+
+    @Test fun aSpokenInstructionWritesAMessageButTypesNothingUntilTapped() {
+        val (flow, ui, t) = setup(withCompose, ok(replyOk), ok("""{"data":$withCompose}"""))
+        val editor = FakeEditor("")
+        flow.suggestFromVoice("tell Sam I'll be ten minutes late", null, true, "casual")
+        val body = t.calls[1].body!!
+        assertTrue(body, body.contains("\"mode\":\"compose\"")); assertTrue(body, body.contains("tell Sam I'll be ten minutes late"))
+        assertEquals(listOf("Hi Sam, I'll be about ten minutes late."), ui.replies)
+        assertEquals(0, editor.writes)                                   // shown, not inserted
+        flow.insert(0, editor)
+        assertEquals("Hi Sam, I'll be about ten minutes late.", editor.text)
+    }
+    @Test fun withSelectedTextTheInstructionAppliesToItAndTheResultReplacesIt() {
+        val (flow, ui, t) = setup(withCompose, ok(replyOk), ok("""{"data":$withCompose}"""))
+        val editor = FakeEditor("running late sorry", 0, 18)
+        flow.suggestFromVoice("make it polite", editor.selectedText(), true, "professional")
+        val body = t.calls[1].body!!
+        assertTrue(body, body.contains("make it polite")); assertTrue(body, body.contains("running late sorry"))
+        flow.insert(0, editor)
+        assertEquals("Hi Sam, I'll be about ten minutes late.", editor.text)   // the selection was replaced, nothing else
+        assertTrue(ui.replies.isEmpty())
+    }
+    @Test fun privateFieldsNoConsentAndUnclearSpeechSendNothing() {
+        val (flow, ui, t) = setup(withCompose)
+        flow.suggestFromVoice("write my password", null, false, "casual"); assertEquals(1, t.calls.size)
+        flow.suggestFromVoice("hm", null, true, "casual"); assertEquals(1, t.calls.size); assertFalse(ui.isError)
+        val noConsent = withCompose.replace("\"replyAssist\":true", "\"replyAssist\":false")
+        val (flow2, ui2, t2) = setup(noConsent)
+        flow2.suggestFromVoice("tell Sam I'm late", null, true, "casual")
+        assertEquals(1, t2.calls.size); assertTrue(ui2.isError)
+    }
+    @Test fun thePlanMustIncludeCompose() {
+        val (flow, ui, t) = setup(ENTITLEMENTS_JSON)                    // modes default to reply only
+        flow.suggestFromVoice("tell Sam I'm late", null, true, "casual")
+        assertEquals(1, t.calls.size); assertTrue(ui.isError)
+    }
+
+    /** The microphone opens only from the Speak tap, and only after the permission and field checks. Reads the source so that stays true. */
+    @Test fun theMicrophoneOpensOnlyFromTheSpeakTap() {
+        val root = File("src/main/java/expo/modules/azlinqext")
+        val voice = File(root, "ime/VoiceInput.kt").readText()
+        assertEquals(1, Regex("""startListening\(""").findAll(voice).count())
+        for (dir in listOf("ai", "autopilot", "store")) for (f in File(root, dir).listFiles { x -> x.extension == "kt" }!!)
+            for (word in listOf("SpeechRecognizer", "RECORD_AUDIO", "AudioRecord", "MediaRecorder")) assertFalse("${f.name} must not use $word", f.readText().contains(word))
+        val service = File(root, "ime/AzKeyboardService.kt").readText()
+        assertEquals("voice.start() is called once", 1, Regex("""voice\.start\(\)""").findAll(service).count())
+        val onSpeak = service.substringAfter("override fun onSpeak()").substringBefore("override fun onMode()")
+        assertTrue(onSpeak.indexOf("voice.hasPermission()") in 0 until onSpeak.indexOf("voice.start()"))
+        assertTrue(onSpeak.indexOf("fieldAllowed") in 0 until onSpeak.indexOf("voice.start()"))
+        assertEquals("only the Speak button calls onSpeak", 1, Regex("""listener\.onSpeak\(\)""").findAll(File(root, "ime/KeyboardView.kt").readText()).count())
+    }
+}

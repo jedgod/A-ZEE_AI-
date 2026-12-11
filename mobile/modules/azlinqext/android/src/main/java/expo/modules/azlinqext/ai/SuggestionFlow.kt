@@ -66,8 +66,32 @@ class SuggestionFlow(
         val source = chooseSource(editor, clipboard, mode) ?: run { ui.status(hintFor(mode), false); return }
         if (source.text.length > MAX_MESSAGE_CHARS) { ui.status("That message is too long. Select up to $MAX_MESSAGE_CHARS characters", true); return }
 
+        send(source, source.text, tone, variants, mode, language, "Sending your text to A-Zee's AI to write a suggestion…")
+    }
+
+    /**
+     * The user spoke an instruction (the keyboard's Speak button). With text selected, the instruction is applied to that text and
+     * the result replaces it; with nothing selected it writes a new message at the cursor. Same rules as a tap: the text only leaves
+     * the phone for A-Zee's AI, and nothing is inserted until the user taps the result.
+     */
+    fun suggestFromVoice(instruction: String, selected: String?, fieldAllowed: Boolean, tone: String) {
+        if (!fieldAllowed) { ui.status("AI replies are off in this kind of field", false); return }
+        val said = instruction.trim().take(MAX_SPOKEN_CHARS)
+        if (said.length < 3) { ui.status("I didn't catch that. Tap Speak and try again", false); return }
+        known?.let {
+            if (!it.consent.replyAssist) { ui.status(ApiFailure.ConsentRequired().message, true); return }
+            if ("compose" !in it.features.modes) { ui.status(ApiFailure.NotInPlan(it.tier).message, true); return }
+        }
+        val chosen = selected?.takeIf { it.isNotBlank() }
+        val source = if (chosen != null) Draft(SourceKind.SELECTION, chosen) else Draft(SourceKind.SPOKEN, said)
+        val message = if (chosen != null) "Do this to the text below: $said\n\nText:\n$chosen" else said
+        if (message.length > MAX_MESSAGE_CHARS) { ui.status("That text is too long. Select up to $MAX_MESSAGE_CHARS characters", true); return }
+        send(source, message, tone, 1, "compose", null, "Sending what you said to A-Zee's AI…")
+    }
+
+    private fun send(source: Draft, message: String, tone: String, variants: Int, mode: String, language: String?, sending: String) {
         val features = known?.features
-        if (mode != "reply" && features != null && source.text.length > features.maxInputChars) { ui.status(ApiFailure.InputTooLong(features.maxInputChars).message, true); return }
+        if (mode != "reply" && features != null && message.length > features.maxInputChars) { ui.status(ApiFailure.InputTooLong(features.maxInputChars).message, true); return }
         val useVariants = if (mode !in MULTI_VARIANT_MODES) 1 else if (features == null) variants.coerceIn(1, 5) else variants.coerceIn(1, features.variants)
         val gen = ++generation
         typingShown = false
@@ -77,8 +101,8 @@ class SuggestionFlow(
         ui.replies(emptyList())
         ui.busy(true)
         // Said plainly at the moment it happens: the text leaves the phone for A-Zee and its AI providers.
-        ui.status("Sending your text to A-Zee's AI to write a suggestion…", false)
-        val request = ReplyRequest(newId(), source.text, clampTone(tone), useVariants, "tap", mode, if (mode == "translate") language else null)
+        ui.status(sending, false)
+        val request = ReplyRequest(newId(), message, clampTone(tone), useVariants, "tap", mode, if (mode == "translate") language else null)
         background {
             try {
                 val result = api.reply(request)
@@ -196,6 +220,7 @@ class SuggestionFlow(
 
     companion object {
         const val MAX_MESSAGE_CHARS = 4000
+        const val MAX_SPOKEN_CHARS = 600  // a spoken instruction, not a speech
         val MULTI_VARIANT_MODES = setOf("reply", "rewrite", "tone")
         const val TYPING_MIN_CHARS = 15   // shorter than this isn't worth a suggestion
         const val TYPING_MAX_CHARS = 1000 // long drafts are suggested only on tap

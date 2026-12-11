@@ -28,6 +28,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         fun onKey(key: Key)
         fun onSuggest()
         fun onClipboard()
+        fun onSpeak()
         fun onMode()
         fun onLanguage()
         fun onTone()
@@ -55,6 +56,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     private val status = text(11.5f, p.muted).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE; maxLines = 2 }
     private val suggest = chip("Suggest", filled = true)
     private val clipboard = chip("Clipboard", filled = false)
+    private val speak = chip("Speak", filled = false)
     private val modeButton = chip("Reply", filled = false)
     private val languageButton = chip("Spanish", filled = false)
     private val optionsRow = LinearLayout(context).apply { orientation = HORIZONTAL; setPadding(0, dp(1), 0, dp(1)) }
@@ -80,7 +82,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         addView(header)
         addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { setMargins(dp(8), 0, dp(8), 0) })
         listOf(modeButton, languageButton, toneButton, variantButton).forEach { optionsRow.addView(it, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
-        listOf(suggest, clipboard).forEach { actionsRow.addView(it, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
+        listOf(suggest, clipboard, speak).forEach { actionsRow.addView(it, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
         addView(optionsRow)
         addView(actionsRow)
         addView(replyScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -88,6 +90,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
 
         suggest.setOnClickListener { listener.onSuggest() }
         clipboard.setOnClickListener { listener.onClipboard() }
+        speak.setOnClickListener { listener.onSpeak() }
         modeButton.setOnClickListener { listener.onMode() }
         languageButton.setOnClickListener { listener.onLanguage() }
         toneButton.setOnClickListener { listener.onTone() }
@@ -96,6 +99,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         hideButton.setOnClickListener { listener.onToggleBar() }
         suggest.contentDescription = "Suggest a reply to the selected or typed message"
         clipboard.contentDescription = "Suggest a reply to the copied message"
+        speak.contentDescription = "Speak an instruction for what to write"
         status(idleHint)
     }
 
@@ -142,7 +146,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
 
     fun setAiEnabled(enabled: Boolean, reason: String? = null) {
         aiEnabled = enabled
-        listOf(suggest, clipboard, modeButton, languageButton, toneButton, variantButton).forEach { it.isEnabled = enabled; it.alpha = if (enabled) 1f else 0.4f }
+        listOf(suggest, clipboard, speak, modeButton, languageButton, toneButton, variantButton).forEach { it.isEnabled = enabled; it.alpha = if (enabled) 1f else 0.4f }
         if (!enabled) { replies(emptyList()); status(reason ?: "AI replies are off in this field", false) }
         else status(idleHint)
     }
@@ -196,9 +200,16 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         status.visibility = if (message.isNullOrEmpty() || !appSupported) GONE else VISIBLE
     }
 
+    /** While the microphone is open the Speak button says so, and tapping it again stops. */
+    fun setListening(on: Boolean) {
+        speak.text = if (on) "Listening…" else "Speak"
+        speak.contentDescription = if (on) "Listening. Tap to stop" else "Speak an instruction for what to write"
+    }
+
     override fun busy(busy: Boolean) {
         suggest.isEnabled = !busy && aiEnabled
         clipboard.isEnabled = !busy && aiEnabled
+        speak.isEnabled = !busy && aiEnabled
         suggest.text = if (busy) "Working…" else runLabel
     }
 

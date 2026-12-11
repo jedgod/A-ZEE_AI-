@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Only used when the user taps Speak on the keyboard. The permission itself is granted in the A-Zee app. -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <queries>
+    <intent><action android:name="android.speech.RecognitionService" /></intent>
+  </queries>
   <application>
     <!-- The AZLinqext keyboard. Android shows it in Settings > Languages & input > On-screen keyboard. -->
     <service

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AppState, Switch, Text, View } from "react-native";
+import { AppState, PermissionsAndroid, Platform, Switch, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { Body, Button, Card, ErrorText, Screen, Title } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
@@ -17,8 +17,10 @@ export default function KeyboardSetup() {
   const [status, setStatus] = useState<KeyboardStatus>({ enabled: false, selected: false, linked: false, linkedUserId: null });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [mic, setMic] = useState(false);
 
   const refresh = useCallback(async () => {
+    if (Platform.OS === "android") setMic(await PermissionsAndroid.check("android.permission.RECORD_AUDIO" as never).catch(() => false));
     setStatus(await getStatus().catch(() => status));
     try { setPlan(await getPlan()); setError(""); } catch (e) { setError((e as Error).message); }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -47,6 +49,11 @@ export default function KeyboardSetup() {
     if (!user) return;
     setBusy(true); setError("");
     try { await connectKeyboard(user.id, user.name); await refresh(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  async function allowMic() {
+    setError("");
+    try { await PermissionsAndroid.request("android.permission.RECORD_AUDIO" as never, { title: "Microphone for AZLinqext", message: "Lets you tap Speak on the keyboard and say what to write. The microphone only opens when you tap Speak.", buttonPositive: "Allow", buttonNegative: "Not now" }); await refresh(); }
+    catch (e) { setError((e as Error).message); }
   }
   const step = (n: number, done: boolean, title: string) => (
     <Text style={{ color: t.ink, fontSize: 16, fontWeight: "700", marginBottom: 6 }}>{done ? "✓ " : `${n}. `}{title}</Text>
@@ -98,11 +105,18 @@ export default function KeyboardSetup() {
         {consented && !linkedToMe ? <Button title="Connect keyboard" onPress={reconnect} busy={busy} style={{ marginTop: 10 }} /> : null}
       </Card>
 
+      <Card style={{ marginBottom: 14, opacity: consented ? 1 : 0.5 }}>
+        {step(5, mic, "Speak instructions (optional)")}
+        <Body muted>Tap <Text style={{ fontWeight: "700" }}>Speak</Text> on the keyboard and say what you want, for example "tell Sam I'll be ten minutes late", or select some text and say "make it more polite". You see the result first and tap it to use it. The microphone opens only when you tap Speak, listens once and closes.</Body>
+        <Body muted style={{ marginTop: 8 }}>Your phone's speech service (usually Google's) turns your voice into text. A-Zee never receives or keeps the audio; only the text of what you said is sent to A-Zee and its AI services, like typed text.</Body>
+        <Button title={mic ? "Microphone allowed" : "Allow microphone"} variant={mic ? "outline" : "primary"} onPress={() => void allowMic()} disabled={!consented || mic} style={{ marginTop: 10 }} />
+      </Card>
+
       {consented && status.selected && linkedToMe ? (
         <Card style={{ marginBottom: 14 }}>
           <Text style={{ color: t.ink, fontSize: 16, fontWeight: "700", marginBottom: 6 }}>Where it works</Text>
           <Body muted>The AI bar appears in every app. Open one, tap a text box, and pick AZLinqext from the keyboard icon if it isn't already showing. It stays off in password, email-address, web-address and name fields, and inside this app, where AZLinqext is just a plain keyboard.</Body>
-          <Body muted style={{ marginTop: 8 }}>Type your message, tap a button such as Fix grammar, then tap the result to use it. It goes into the box. Nothing is sent until you send it.</Body>
+          <Body muted style={{ marginTop: 8 }}>Type your message, tap a button such as Fix grammar, or tap Speak and say what you want, then tap the result to use it. It goes into the box. Nothing is sent until you send it.</Body>
         </Card>
       ) : null}
 
