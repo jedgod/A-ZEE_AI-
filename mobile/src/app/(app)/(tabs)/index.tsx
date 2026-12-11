@@ -97,6 +97,8 @@ export default function ChatScreen() {
   const [scans, setScans] = useState<AiDetectionResult[]>([]);
   const [scanning, setScanning] = useState(false);
   const scanInFlight = useRef(false);
+  const [asking, setAsking] = useState<PickedImage | null>(null);   // an image waiting for the user to say what they want to find out
+  const [question, setQuestion] = useState("");
   const [clip, setClip] = useState<SourceClip | null>(null);
   const [uploading, setUploading] = useState(false);
   const [imagineKind, setImagineKind] = useState<"image" | "video">("image");
@@ -184,16 +186,21 @@ export default function ChatScreen() {
     if (scanning) return;
     try {
       const picked = await pickImage();
-      if (picked) await verifyFile(picked);
+      if (picked) verifyFile(picked);
     } catch (e) { Alert.alert("Image Verify", (e as Error).message); }
   }
 
-  // All entry points use the same per-image provider consent prompt before upload.
-  async function verifyFile(file: PickedImage) {
+  // Every entry point (picker, share target, camera) first asks what the user wants to find out about the image.
+  function verifyFile(file: PickedImage) {
     if (scanInFlight.current) return;
-    scanInFlight.current = true;
+    setQuestion(""); setAsking(file);
+  }
+  async function runScan() {
+    const file = asking, text = question.trim();
+    if (!file || !text || scanInFlight.current) return;
+    scanInFlight.current = true; setAsking(null);
     setScanning(true); setError("");
-    try { const scan = await scanImageFile(file); if (!scan) return; setTab("ask"); setScans(list => [...list, scan]); }
+    try { const scan = await scanImageFile(file, text); setTab("ask"); setScans(list => [...list, scan]); }
     catch (e) { Alert.alert("Image Verify", (e as Error).message); }
     finally { scanInFlight.current = false; setScanning(false); }
   }
@@ -204,7 +211,7 @@ export default function ChatScreen() {
     let alive = true;
     const collect = () => {
       consumeSharedImage()
-        .then(img => { if (alive && img) void verifyFile({ uri: img.uri, name: img.name, mime: img.mime }); })
+        .then(img => { if (alive && img) verifyFile({ uri: img.uri, name: img.name, mime: img.mime }); })
         .catch(e => { if (alive) Alert.alert("Image Verify", (e as Error).message); });
     };
     collect();
@@ -223,10 +230,7 @@ export default function ChatScreen() {
     try {
       const photo = await takePhoto();
       if (!photo) return;
-      Alert.alert("Photo taken", "Verify it? A-Zee checks its signed credentials and looks for public copies in its own index.", [
-        { text: "Not now", style: "cancel" },
-        { text: "Verify photo", onPress: () => void verifyFile({ uri: photo.uri, name: "photo.jpg", mime: "image/jpeg" }) },
-      ]);
+      verifyFile({ uri: photo.uri, name: "photo.jpg", mime: "image/jpeg" });
     } catch (e) { Alert.alert("Camera", (e as Error).message); }
     finally { setPhotoBusy(false); }
   }
@@ -344,11 +348,14 @@ export default function ChatScreen() {
       {focused ? <StatusBar style="light" /> : null}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         {/* Header */}
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingTop: 4, height: 42 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingTop: 4, height: 52 }}>
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
             {!wide ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Open menu" onPress={() => setMenu(true)} hitSlop={8} style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}>
-                <Text style={{ color: C.ink, fontSize: 19, lineHeight: 22, includeFontPadding: false }}>☰</Text>
+              // Standard menu icon: 18×12 bars (2dp thick) in a 48dp touch target. Drawn, so it looks the same with every system font.
+              <Pressable accessibilityRole="button" accessibilityLabel="Open menu" onPress={() => setMenu(true)} style={{ width: 48, height: 48, marginLeft: -11, alignItems: "center", justifyContent: "center" }}>
+                <View style={{ width: 18, height: 12, justifyContent: "space-between" }}>
+                  {[0, 1, 2].map(i => <View key={i} style={{ height: 2, backgroundColor: C.ink }} />)}
+                </View>
               </Pressable>
             ) : null}
             <Logo size={15} />
@@ -588,10 +595,28 @@ export default function ChatScreen() {
     </Modal>
   );
 
+  const askSheet = (
+    <Modal visible={!!asking} transparent animationType="fade" onRequestClose={() => setAsking(null)}>
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "center", padding: 20 }}>
+        <View style={{ padding: 18, borderRadius: 24, backgroundColor: "#1B1B1B", gap: 12 }}>
+          <Text style={{ color: C.ink, fontSize: 17, fontWeight: "700" }}>What do you want to find out?</Text>
+          <Text style={{ color: C.muted, fontSize: 13, lineHeight: 18 }}>For example: is this AI-generated, where was it taken, where else has it appeared, what does the text say. A-Zee checks it with every tool it has.</Text>
+          <TextInput accessibilityLabel="What do you want to find out about this image" value={question} onChangeText={setQuestion} autoFocus multiline maxLength={500} placeholder="Ask about this image…" placeholderTextColor={C.muted}
+            style={{ color: C.ink, backgroundColor: "#262626", borderRadius: 14, padding: 12, minHeight: 80, fontSize: 15, textAlignVertical: "top" }} />
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 10 }}>
+            <Pressable accessibilityRole="button" onPress={() => setAsking(null)} style={{ paddingVertical: 12, paddingHorizontal: 18 }}><Text style={{ color: C.muted, fontWeight: "600" }}>Cancel</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Check image" disabled={!question.trim()} onPress={() => void runScan()}
+              style={{ paddingVertical: 12, paddingHorizontal: 22, borderRadius: 22, backgroundColor: question.trim() ? "#fff" : "#444" }}><Text style={{ color: "#000", fontWeight: "700" }}>Check image</Text></Pressable>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+
   const sheet = <ConnectorsSheet visible={connectors} onClose={() => setConnectors(false)} />;
   const sidebar = <Sidebar visible={menu} onClose={() => setMenu(false)} onNewChat={reset} onOpenChat={id => void openChat(id)} selectedId={chatId} refreshKey={listKey} />;
 
-  if (!wide) return <>{conversation}{sidebar}{sheet}{modelMenu}{attachSheet}{voiceOverlay}{translateSheet}</>;
+  if (!wide) return <>{conversation}{sidebar}{sheet}{modelMenu}{attachSheet}{askSheet}{voiceOverlay}{translateSheet}</>;
   return (
     <View style={{ flex: 1, flexDirection: "row", backgroundColor: C.bg }}>
       <SafeAreaView edges={["top", "left", "bottom"]} style={{ width: 300, borderRightColor: C.line, borderRightWidth: 1 }}>
@@ -599,7 +624,7 @@ export default function ChatScreen() {
         <ChatList theme={darkTheme} onOpen={id => void openChat(id)} selectedId={chatId} refreshKey={listKey} />
       </SafeAreaView>
       <View style={{ flex: 1 }}>{conversation}</View>
-      {sheet}{modelMenu}{attachSheet}{voiceOverlay}{translateSheet}
+      {sheet}{modelMenu}{attachSheet}{askSheet}{voiceOverlay}{translateSheet}
     </View>
   );
 }

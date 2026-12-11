@@ -9,6 +9,7 @@ import { saveScan } from "@/lib/vision/scans";
 
 export const runtime = "nodejs";
 
+const MAX_QUESTION = 500;
 const MAX_UPLOAD_BYTES = MAX_IMAGE_BYTES + 100_000;
 const FILE_ERRORS: Record<string, number> = { EMPTY_FILE: 422, FILE_TOO_LARGE: 413, UNSUPPORTED_FORMAT: 415, INVALID_IMAGE: 422 };
 
@@ -20,9 +21,9 @@ function sniffMime(b: Uint8Array): string {
   return "image/jpeg";
 }
 
-/** Multipart image verification. Optional Gemini, Sightengine and Cloud Vision processing each
- * require their own per-image consent and a configured provider. Estimates and web occurrences
- * remain separate from signed provenance. No image is hosted publicly.
+/** Multipart image verification. Fields: "file" and "question" (what the user wants to find out; required). Every configured provider (Gemini,
+ * Sightengine, Cloud Vision) is used, unless the server is in private mode. Estimates and web occurrences remain separate from signed
+ * provenance. No image is hosted publicly.
  */
 export function POST(request: Request) {
   return handle(async () => {
@@ -38,9 +39,7 @@ export function POST(request: Request) {
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     let size = 0;
     let file: FormDataEntryValue | null;
-    let googleConsent = false;
-    let classifierConsent = false;
-    let discoveryConsent = false;
+    let question = "";
     try {
       for (;;) {
         const { done, value } = await reader.read();
@@ -53,15 +52,9 @@ export function POST(request: Request) {
         chunks.push(new Uint8Array(value));
       }
       const form = await new Response(new Blob(chunks), { headers: { "Content-Type": type } }).formData();
-      for (const field of ["googleConsent", "classifierConsent", "discoveryConsent"]) {
-        const values = form.getAll(field);
-        if (values.length > 1 || values.some(value => value !== "true" && value !== "false")) {
-          return Response.json({ error: "INVALID_CONSENT" }, { status: 400, headers: NO_STORE });
-        }
-      }
-      googleConsent = form.get("googleConsent") === "true";
-      classifierConsent = form.get("classifierConsent") === "true";
-      discoveryConsent = form.get("discoveryConsent") === "true";
+      const asked = form.getAll("question");
+      question = asked.length === 1 && typeof asked[0] === "string" ? asked[0].trim() : "";
+      if (!question || question.length > MAX_QUESTION) return Response.json({ error: "QUESTION_REQUIRED" }, { status: 400, headers: NO_STORE });
       if (form.getAll("file").length !== 1) return Response.json({ error: "INVALID_UPLOAD" }, { status: 400, headers: NO_STORE });
       file = form.get("file");
     } catch {
@@ -74,19 +67,19 @@ export function POST(request: Request) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       // Validate the actual image before any optional external processing.
       const detection = await detectImage(bytes);
-      const consent: ImageConsent = { googleGemini: googleConsent, sightengine: classifierConsent, googleVision: discoveryConsent };
-      if ((googleConsent && geminiVisionReady()) || (classifierConsent && classifierReady()) || (discoveryConsent && discoveryReady())) {
+      // The user asked a question about this image, so every configured provider is used. Providers that are not set up, and private mode, still skip.
+      const consent: ImageConsent = { googleGemini: true, sightengine: true, googleVision: true };
+      if (geminiVisionReady() || classifierReady() || discoveryReady()) {
         const lease = await reserveProviders(owner, consent);
         if (!lease) return Response.json({ error: "IMAGE_PROVIDER_LIMIT" }, { status: 429, headers: { ...NO_STORE, "Retry-After": "90" } });
         providerRequestId = lease;
       }
       const [google, classification, discovery] = await Promise.all([
-        googleConsent ? googleObservations(bytes, sniffMime(bytes), true)
-          : Promise.resolve({ status: "skipped" as const, reason: "Not sent to Google: no consent for this image." }),
-        classifyImage(bytes, sniffMime(bytes), classifierConsent),
-        discoverImage(bytes, discoveryConsent),
+        googleObservations(bytes, sniffMime(bytes), true, undefined, question),
+        classifyImage(bytes, sniffMime(bytes), true),
+        discoverImage(bytes, true),
       ]);
-      Object.assign(detection.verification, { evidenceVersion: 2, consent, providerRequestId, google, classification, discovery });
+      Object.assign(detection.verification, { evidenceVersion: 2, question, consent, providerRequestId, google, classification, discovery });
       const scan = await saveScan(owner, detection);
       if (providerRequestId) await finishProviders(providerRequestId, scan.scanId);
       return Response.json({ data: scan }, { headers: NO_STORE });

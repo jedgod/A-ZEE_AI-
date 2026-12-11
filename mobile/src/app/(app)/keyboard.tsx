@@ -61,7 +61,7 @@ export default function KeyboardSetup() {
 
   return (
     <Screen narrow>
-      <Title sub="Draft, fix and translate messages in WhatsApp, LinkedIn, Telegram and Signal. You choose what to send, and you press send yourself.">AZLinqext keyboard</Title>
+      <Title sub="Draft, fix and translate messages in WhatsApp, LinkedIn, Telegram, Signal and Google Messages. You choose what to send, and you press send yourself.">AZLinqext keyboard</Title>
       <ErrorText>{error}</ErrorText>
 
       <Card style={{ marginBottom: 14 }}>
@@ -101,7 +101,7 @@ export default function KeyboardSetup() {
       {consented && status.selected && linkedToMe ? (
         <Card style={{ marginBottom: 14 }}>
           <Text style={{ color: t.ink, fontSize: 16, fontWeight: "700", marginBottom: 6 }}>Where it works</Text>
-          <Body muted>The AI bar appears in WhatsApp, LinkedIn, Telegram and Signal. Open one of them, tap a message box, and pick AZLinqext from the keyboard icon if it isn't already showing. Everywhere else, including this app, AZLinqext is just a plain keyboard with no AI.</Body>
+          <Body muted>The AI bar appears in WhatsApp, LinkedIn, Telegram, Signal and Google Messages. Open one of them, tap a message box, and pick AZLinqext from the keyboard icon if it isn't already showing. Everywhere else, including this app, AZLinqext is just a plain keyboard with no AI.</Body>
           <Body muted style={{ marginTop: 8 }}>Type your message, tap a button such as Fix grammar, then tap the result to use it. It goes into the box. Nothing is sent until you send it.</Body>
         </Card>
       ) : null}

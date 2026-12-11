@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 
 export type PixelScores = { aiGeneratedScore: number; deepfakeScore: number };
 export type GoogleSection =
-  | { status: "ran"; model: string; observations: { summary: string; visibleText: string[]; placeClues: string[]; captureClues: string[]; aiArtifactClues: string[]; limits: string } }
+  | { status: "ran"; model: string; observations: { summary: string; visibleText: string[]; placeClues: string[]; captureClues: string[]; aiArtifactClues: string[]; limits: string; answer?: string } }
   | { status: "skipped" | "unavailable"; reason: string };
 
 export type AiDetectionResult = {
@@ -17,6 +17,7 @@ export type AiDetectionResult = {
   likelySource: string;
   signals: string[];
   verification?: {
+    question?: string;
     classification?: Classification;
     discovery?: Discovery;
     credential?: "trusted_ai_creation" | "trusted_other" | "untrusted" | "invalid" | "absent" | "unavailable";
@@ -100,11 +101,13 @@ export function AiDetectionCard({ result, onDelete }: { result: AiDetectionResul
             </> : <p className="text-zinc-400">{discovery.status}: {discovery.reason}</p>}
           </div>
         )}
+        {result.verification?.question && <p className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300"><span className="font-semibold text-zinc-200">You asked: </span>{result.verification.question}</p>}
         {google && (
           <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs">
             <p className="font-semibold text-zinc-200">Visual clues from Google Gemini</p>
             {google.status === "ran" ? (
               <>
+                {google.observations.answer && <p className="rounded-lg bg-zinc-900 p-2 text-zinc-100"><span className="font-semibold">Answer: </span>{google.observations.answer}</p>}
                 <p className="text-zinc-300">{google.observations.summary}</p>
                 {([["Text in the picture", google.observations.visibleText], ["Place clues", google.observations.placeClues], ["How it seems to have been made or captured", google.observations.captureClues], ["Visual signs of AI or editing", google.observations.aiArtifactClues]] as [string, string[]][]).filter(([, items]) => items.length).map(([label, items]) => (
                   <div key={label}>

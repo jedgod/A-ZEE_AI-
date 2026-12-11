@@ -13,6 +13,8 @@ export type PixelScores = { aiGeneratedScore: number; deepfakeScore: number };
 type Credential = "trusted_ai_creation" | "trusted_other" | "untrusted" | "invalid" | "absent" | "unavailable";
 export type Verification = {
   evidenceVersion?: 2;
+  /** What the user asked about this image. */
+  question?: string;
   consent?: ImageConsent;
   providerRequestId?: string;
   classification?: Classification;

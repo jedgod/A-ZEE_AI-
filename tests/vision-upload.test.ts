@@ -24,17 +24,23 @@ beforeEach(() => google.mockClear());
 import { POST } from "@/app/api/vision/detect-ai/route";
 import sharp from "sharp";
 
+async function png() { return sharp({ create: { width: 32, height: 32, channels: 3, background: "#222" } }).png().toBuffer(); }
+async function send(fields: Record<string, string | undefined>, valid = true) {
+  const bytes = valid ? await png() : Buffer.from("not an image");
+  const form = new FormData();
+  form.set("file", new Blob([new Uint8Array(bytes)]), "image.png");
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined) form.append(key, value);
+  return POST(new Request("http://localhost/api/vision/detect-ai", { method: "POST", body: form }));
+}
+
 describe("image scan multipart route", () => {
   it("accepts an actual image even if the mobile client sends a generic MIME type", async () => {
-    const png = await sharp({ create: { width: 32, height: 32, channels: 3, background: "#222" } }).png().toBuffer();
     const form = new FormData();
-    form.set("file", new Blob([new Uint8Array(png)]), "image");
+    form.set("file", new Blob([new Uint8Array(await png())]), "image");
+    form.set("question", "Where was this taken?");
     const response = await POST(new Request("http://localhost/api/vision/detect-ai", { method: "POST", body: form }));
     expect(response.status).toBe(200);
-    const data = (await response.json()).data;
-    expect(data.verification.credential).toBe("absent");
-    expect(data.verification.google.status).toBe("skipped");
-    expect(google).not.toHaveBeenCalled();
+    expect((await response.json()).data.verification.credential).toBe("absent");
   }, 15_000); // Cold native C2PA startup can exceed the default 5s on Windows.
 
   it("rejects an oversized multipart body without depending on Content-Length", async () => {
@@ -45,73 +51,40 @@ describe("image scan multipart route", () => {
   });
 });
 
-describe("per-image Google consent enforcement", () => {
-  async function upload(consents: string[], valid = true) {
-    const bytes = valid
-      ? await sharp({ create: { width: 32, height: 32, channels: 3, background: "#222" } }).png().toBuffer()
-      : Buffer.from("not an image");
+describe("the user's question drives the check", () => {
+  it("requires a question: missing, blank, repeated or over-long ones are refused before any work", async () => {
+    for (const q of [undefined, "", "   ", "x".repeat(501)]) expect((await send({ question: q })).status).toBe(400);
     const form = new FormData();
-    form.set("file", new Blob([new Uint8Array(bytes)]), "image.png");
-    consents.forEach(value => form.append("googleConsent", value));
-    return POST(new Request("http://localhost/api/vision/detect-ai", { method: "POST", body: form }));
-  }
-  it.each([{ consent: [] }, { consent: ["false"] }])("does not invoke external processing for $consent", async ({ consent }) => {
-    const response = await upload(consent);
+    form.set("file", new Blob([new Uint8Array(await png())]), "image.png");
+    form.append("question", "a"); form.append("question", "b");
+    expect((await POST(new Request("http://localhost/api/vision/detect-ai", { method: "POST", body: form }))).status).toBe(400);
+    expect(google).not.toHaveBeenCalled();
+    expect(external.reserve).not.toHaveBeenCalled();
+  });
+  it("uses every provider without asking, passes the question to Gemini and returns it with the result", async () => {
+    const response = await send({ question: "  Is this AI-generated?  " });
     expect(response.status).toBe(200);
-    expect(google).not.toHaveBeenCalled();
-  });
-  it("uses Google only for this explicitly consented image and passes the actual MIME", async () => {
-    expect((await upload(["true"])).status).toBe(200);
-    expect(google).toHaveBeenCalledWith(expect.any(Uint8Array), "image/png", true);
-    google.mockClear();
-    expect((await upload([])).status).toBe(200);
-    expect(google).not.toHaveBeenCalled();
-  });
-  it.each([{ consent: ["yes"] }, { consent: ["TRUE"] }, { consent: ["true", "false"] }, { consent: ["true", "true"] }])("rejects ambiguous or malformed consent $consent", async ({ consent }) => {
-    expect((await upload(consent)).status).toBe(400);
-    expect(google).not.toHaveBeenCalled();
-  });
-  it("validates image bytes before any consented external processing", async () => {
-    expect((await upload(["true"], false)).status).toBe(422);
-    expect(google).not.toHaveBeenCalled();
-  });
-});
-
-describe("independent provider choices and budget", () => {
-  async function request(fields: Record<string, string>) {
-    const png = await sharp({ create: { width: 32, height: 32, channels: 3, background: "#222" } }).png().toBuffer();
-    const form = new FormData();
-    form.set("file", new Blob([new Uint8Array(png)]), "image.png");
-    for (const [key, value] of Object.entries(fields)) form.set(key, value);
-    return POST(new Request("http://localhost/api/vision/detect-ai", { method: "POST", body: form }));
-  }
-  it("defaults each provider to false, separately from Google Gemini", async () => {
-    const response = await request({ googleConsent: "true" });
-    expect(response.status).toBe(200);
-    expect(external.classify).toHaveBeenCalledWith(expect.any(Uint8Array), "image/png", false);
-    expect(external.discover).toHaveBeenCalledWith(expect.any(Uint8Array), false);
-    expect((await response.json()).data.verification.consent).toEqual({ googleGemini: true, sightengine: false, googleVision: false });
-  });
-  it("reserves a database lease before separately consented classifier and discovery calls", async () => {
-    const response = await request({ classifierConsent: "true", discoveryConsent: "true" });
-    expect(response.status).toBe(200);
-    expect(google).not.toHaveBeenCalled();
-    expect(external.reserve).toHaveBeenCalledWith("test-account", { googleGemini: false, sightengine: true, googleVision: true });
+    expect(google).toHaveBeenCalledWith(expect.any(Uint8Array), "image/png", true, undefined, "Is this AI-generated?");
     expect(external.classify).toHaveBeenCalledWith(expect.any(Uint8Array), "image/png", true);
     expect(external.discover).toHaveBeenCalledWith(expect.any(Uint8Array), true);
-    expect(external.reserve.mock.invocationCallOrder[0]).toBeLessThan(external.classify.mock.invocationCallOrder[0]);
+    const data = (await response.json()).data;
+    expect(data.verification.question).toBe("Is this AI-generated?");
+    expect(data.verification.consent).toEqual({ googleGemini: true, sightengine: true, googleVision: true });
   });
-  it("does no external work when the database budget refuses the request", async () => {
+  it("reserves a database lease before provider calls and does no external work when the budget refuses", async () => {
+    await send({ question: "q" });
+    expect(external.reserve).toHaveBeenCalledWith("test-account", { googleGemini: true, sightengine: true, googleVision: true });
+    expect(external.reserve.mock.invocationCallOrder[0]).toBeLessThan(external.classify.mock.invocationCallOrder[0]);
+    for (const m of [google, external.classify, external.discover]) m.mockClear();
     external.reserve.mockResolvedValue(null);
-    expect((await request({ classifierConsent: "true", discoveryConsent: "true" })).status).toBe(429);
+    expect((await send({ question: "q" })).status).toBe(429);
     expect(external.classify).not.toHaveBeenCalled();
     expect(external.discover).not.toHaveBeenCalled();
     expect(google).not.toHaveBeenCalled();
   });
-  it.each(["classifierConsent", "discoveryConsent"])("rejects malformed %s before processing", async field => {
-    expect((await request({ [field]: "yes" })).status).toBe(400);
+  it("validates image bytes before any external processing", async () => {
+    expect((await send({ question: "q" }, false)).status).toBe(422);
+    expect(google).not.toHaveBeenCalled();
     expect(external.reserve).not.toHaveBeenCalled();
-    expect(external.classify).not.toHaveBeenCalled();
-    expect(external.discover).not.toHaveBeenCalled();
   });
 });

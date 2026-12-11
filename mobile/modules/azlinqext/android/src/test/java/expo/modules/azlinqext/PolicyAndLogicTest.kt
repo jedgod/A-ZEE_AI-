@@ -139,7 +139,7 @@ class KeyboardLogicTest {
 /** The AI bar appears only in the supported messaging apps. */
 class SupportedAppsTest {
     @Test fun theMessagingAppsAreSupported() {
-        listOf("com.whatsapp", "com.whatsapp.w4b", "com.linkedin.android", "org.telegram.messenger", "org.thoughtcrime.securesms")
+        listOf("com.whatsapp", "com.whatsapp.w4b", "com.linkedin.android", "org.telegram.messenger", "org.thoughtcrime.securesms", "com.google.android.apps.messaging")
             .forEach { assertTrue(it, expo.modules.azlinqext.ai.SupportedApps.supports(it)) }
     }
     @Test fun everythingElseIsNot_includingA_ZeeItself() {

@@ -143,6 +143,8 @@ export default function WorkspacePage() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const aiDetectInputRef = useRef<HTMLInputElement>(null);
+  const [pendingImage, setPendingImage] = useState<File | null>(null);   // chosen image waiting for the user's question
+  const [imageQuestion, setImageQuestion] = useState("");
   const [scans, setScans] = useState<AiDetectionResult[]>([]);
   const [scanning, setScanning] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
@@ -331,22 +333,22 @@ export default function WorkspacePage() {
     return () => { alive = false; };
   }, []);
 
-  const handleAiImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAiImage = (event: React.ChangeEvent<HTMLInputElement>) => {
     const picked = event.target.files?.[0];
     event.target.value = "";
     if (!picked) return;
-    if (!window.confirm("Upload this image to A-Zee to check trusted metadata and configured local copy matches? Optional AI classification and public web search require separate provider choices next. Results do not prove authenticity or the original source.")) return;
+    setImageQuestion(""); setPendingImage(picked);   // next: the user says what they want to find out
+  };
+
+  const checkImage = async () => {
+    const picked = pendingImage, question = imageQuestion.trim();
+    if (!picked || !question) return;
+    setPendingImage(null);
     setScanning(true);
     try {
-      const capabilities = await fetch("/api/vision/capabilities").then(r => r.ok ? r.json() : null).then(body => body?.data).catch(() => null);
-      const googleConsent = capabilities?.googleAi === true && window.confirm("Send this image to Google's Gemini for visible text and visual clues? Not proof of origin. Cancel skips this provider for this image.");
-      const classifierConsent = capabilities?.aiLikelihoodEstimator?.configured === true && window.confirm("Send this image to Sightengine for estimated AI classification? The score can be wrong and is not calibrated by A-Zee. Cancel skips this provider for this image.");
-      const discoveryConsent = capabilities?.internetSearch?.configured === true && window.confirm("Send a resized copy to Google Cloud Vision Web Detection for public indexed image matches and social links? No private messages/profiles or exhaustive platform search. Cancel skips this provider for this image.");
       const form = new FormData();
       form.append("file", picked);
-      form.append("googleConsent", String(googleConsent));
-      form.append("classifierConsent", String(classifierConsent));
-      form.append("discoveryConsent", String(discoveryConsent));
+      form.append("question", question);
       const response = await fetch("/api/vision/detect-ai", { method: "POST", body: form });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -1337,6 +1339,21 @@ export default function WorkspacePage() {
                 </article>
               ))}
               {scanning && <p className={styles.note}>Checking the image…</p>}
+              {pendingImage && (
+                <div role="dialog" aria-modal="true" aria-label="What do you want to find out about this image" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+                  <form className="w-full max-w-md space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 text-zinc-100" onSubmit={e => { e.preventDefault(); void checkImage(); }}>
+                    <p className="text-base font-semibold">What do you want to find out?</p>
+                    <p className="text-xs text-zinc-400">For example: is this AI-generated, where was it taken, where else has it appeared, what does the text say. A-Zee checks it with every tool it has.</p>
+                    <textarea autoFocus required maxLength={500} rows={3} value={imageQuestion} onChange={e => setImageQuestion(e.target.value)} placeholder="Ask about this image…" aria-label="Your question about this image"
+                      onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void checkImage(); } }}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-sm" />
+                    <div className="flex justify-end gap-2">
+                      <button type="button" className="rounded-lg px-3 py-2 text-sm text-zinc-400" onClick={() => setPendingImage(null)}>Cancel</button>
+                      <button type="submit" disabled={!imageQuestion.trim()} className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black disabled:opacity-40">Check image</button>
+                    </div>
+                  </form>
+                </div>
+              )}
               {scans.length > 0 && (
                 <div className="flex items-center justify-between pt-2">
                   <span className="text-xs font-medium opacity-60">Recent AI scans</span>

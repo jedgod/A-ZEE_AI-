@@ -11,6 +11,7 @@ object SupportedApps {
         "com.linkedin.android", "com.linkedin.android.lite",                       // LinkedIn, LinkedIn Lite
         "org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", // Telegram, Telegram (web build), Telegram X
         "org.thoughtcrime.securesms",                                              // Signal
+        "com.google.android.apps.messaging",                                       // Google Messages (SMS/RCS)
     )
 
     fun supports(packageName: String?): Boolean = packageName != null && packageName in packages

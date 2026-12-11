@@ -5,7 +5,7 @@ import { C } from "@/lib/chat-theme";
 export type PixelScores = { aiGeneratedScore: number; deepfakeScore: number };
 
 export type GoogleSection =
-  | { status: "ran"; model: string; observations: { summary: string; visibleText: string[]; placeClues: string[]; captureClues: string[]; aiArtifactClues: string[]; limits: string } }
+  | { status: "ran"; model: string; observations: { summary: string; visibleText: string[]; placeClues: string[]; captureClues: string[]; aiArtifactClues: string[]; limits: string; answer?: string } }
   | { status: "skipped" | "unavailable"; reason: string };
 
 export type AiDetectionResult = {
@@ -17,6 +17,7 @@ export type AiDetectionResult = {
   likelySource: string;
   signals: string[];
   verification?: {
+    question?: string;
     classification?: Classification;
     discovery?: Discovery;
     credential?: "trusted_ai_creation" | "trusted_other" | "untrusted" | "invalid" | "absent" | "unavailable";
@@ -107,11 +108,18 @@ export function AiDetectionCard({ result, onDelete }: { result: AiDetectionResul
             </> : <Text style={{ color: C.muted }}>{discovery.status}: {discovery.reason}</Text>}
           </View>
         )}
+        {result.verification?.question ? (
+          <View style={[box, { padding: 12 }]}>
+            <Text style={{ color: C.muted, fontSize: 11, fontWeight: "700" }}>YOU ASKED</Text>
+            <Text style={{ color: C.ink, fontSize: 14, lineHeight: 20 }}>{result.verification.question}</Text>
+          </View>
+        ) : null}
         {google && (
           <View style={[box, { padding: 12, gap: 8 }]}>
             <Text style={{ color: C.ink, fontWeight: "700" }}>Visual clues from Google Gemini</Text>
             {google.status === "ran" ? (
               <>
+                {google.observations.answer ? <Text style={{ color: C.ink, fontSize: 14, lineHeight: 20, fontWeight: "600" }}>{google.observations.answer}</Text> : null}
                 <Text style={{ color: C.ink, fontSize: 13, lineHeight: 18 }}>{google.observations.summary}</Text>
                 {([["TEXT IN THE PICTURE", google.observations.visibleText], ["PLACE CLUES", google.observations.placeClues], ["HOW IT SEEMS TO HAVE BEEN MADE OR CAPTURED", google.observations.captureClues], ["VISUAL SIGNS OF AI OR EDITING", google.observations.aiArtifactClues]] as [string, string[]][]).filter(([, items]) => items.length).map(([label, items]) => (
                   <View key={label} style={{ gap: 3 }}>
