@@ -52,7 +52,7 @@ const monthStart = () => new Date(Date.UTC(new Date().getUTCFullYear(), new Date
 // subscription, features come from plan_entitlements, and metered use is reserved atomically
 // in usage_counters before any AI call, then refunded if the request fails.
 
-export type AccessFeature = Feature | "research_plans" | "personalization" | "attachments" | "translation";
+export type AccessFeature = Feature | "research_plans" | "personalization" | "attachments" | "translation" | "images";
 export type Entitlement = { enabled: boolean; monthlyLimit: number | null };
 
 /** Who usage is counted for: the signed-in account, or a guest browser. */

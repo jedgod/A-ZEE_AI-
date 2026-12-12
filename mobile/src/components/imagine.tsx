@@ -8,12 +8,19 @@ import { C, SIZE } from "@/lib/chat-theme";
 
 export type GeneratedImage = { id: string; prompt: string; uri: string };
 
+/** Style chips steer the prompt; "Default" adds nothing. */
+async function generateOnServer(prompt: string, style: string): Promise<GeneratedImage> {
+  const text = style === "Default" ? prompt : `${prompt}\n\nStyle: ${style.toLowerCase()}.`;
+  const r = await api<{ image: { url: string } }>("/api/images", { method: "POST", body: { prompt: text } });
+  return { id: `${Date.now()}`, prompt, uri: r.image.url };
+}
+
 const STYLES = ["Default", "Cinematic", "Anime", "Photo", "Sketch"] as const;
 
 /**
  * The Imagine tab: a prompt card (text, Upload, Style, Generate) above a two-column gallery.
- * The server has no image-generation endpoint yet, so Generate reports that instead of inventing
- * pictures; pass `onGenerate` (returning the new image) when one exists and the gallery fills in.
+ * Images come from the server's /api/images route (signed-in accounts only). Pass `onGenerate`
+ * to override how an image is made.
  */
 export function ImagineView({ onGenerate, kind, onKindChange, clip, onClearClip }: { onGenerate?: (prompt: string, style: string) => Promise<GeneratedImage>; kind: "image" | "video"; onKindChange: (kind: "image" | "video") => void; clip?: SourceClip | null; onClearClip?: () => void }) {
   const [jobs, setJobs] = useState<VideoJob[]>([]);
@@ -36,10 +43,9 @@ export function ImagineView({ onGenerate, kind, onKindChange, clip, onClearClip 
       } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
       return;
     }
-    if (!onGenerate) { setError("Image generation isn't connected to the A-Zee server yet."); return; }
     setBusy(true); setError("");
     try {
-      const image = await onGenerate(text, style);
+      const image = await (onGenerate ?? generateOnServer)(text, style);
       setImages(list => [image, ...list]); setPrompt("");
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
