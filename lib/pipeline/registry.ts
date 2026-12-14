@@ -65,7 +65,11 @@ export function configuredProviders(): Provider[] {
   const mode = process.env.AZ_PROVIDER_MODE || "standard";
   if (!["standard", "ollama-only"].includes(mode)) throw new Error("Invalid AZ_PROVIDER_MODE");
   const disabled = new Set((process.env.AZ_DISABLED_PROVIDERS ?? "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean));
-  const providers: Provider[] = SPECS.filter(spec => mode !== "ollama-only" && process.env[spec.keyEnv] && !disabled.has(spec.id)).map((spec, index) => {
+  // AZ_PROVIDER_ORDER (comma-separated ids) moves those providers to the front; the rest keep the order above as fallbacks.
+  const first = (process.env.AZ_PROVIDER_ORDER ?? "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+  const rank = (id: string) => (first.includes(id) ? first.indexOf(id) : first.length);
+  const providers: Provider[] = SPECS.filter(spec => mode !== "ollama-only" && process.env[spec.keyEnv] && !disabled.has(spec.id))
+    .sort((a, b) => rank(a.id) - rank(b.id)).map((spec, index) => {
     const [input, output] = price(spec.id);
     return {
       id: spec.id, label: spec.label, adapter: spec.adapter,
