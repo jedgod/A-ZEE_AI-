@@ -60,7 +60,7 @@ export default function AutopilotScreen() {
     if (mode === ap!.mode) return;
     if (mode === "auto") {
       const agreed = await new Promise<boolean>(resolve => Alert.alert("Send replies without asking you?",
-        "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation every 3 minutes and 30 a day. Everything it sends is listed in the activity log below. Pause or switch it off here at any time.",
+        "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation a minute and 30 a day. Everything it sends is listed in the activity log below. Pause or switch it off here at any time.",
         [{ text: "Cancel", style: "cancel", onPress: () => resolve(false) }, { text: "Turn on automatic replies", style: "destructive", onPress: () => resolve(true) }], { cancelable: true, onDismiss: () => resolve(false) }));
       if (!agreed) return;
     }

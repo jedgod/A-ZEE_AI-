@@ -20,7 +20,9 @@ import expo.modules.azlinqext.ai.ApiFailure
 import expo.modules.azlinqext.ai.ReplyRequest
 import expo.modules.azlinqext.store.KeyboardStore
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -37,13 +39,21 @@ object AutopilotApps {
 
 /**
  * Limits for automatic replies, so two auto-repliers can't talk to each other forever and nothing is sent in a burst:
- * one automatic reply per conversation every 3 minutes, and at most 30 in any 24 hours. In memory; resets with the app process.
+ * one automatic reply per conversation per minute (a follow-up waits for its turn), and at most 30 in any 24 hours. In memory; resets with the app process.
  */
 object AutoSendLimiter {
-    const val PER_CONVERSATION_MS = 3 * 60_000L
+    const val PER_CONVERSATION_MS = 60_000L
     const val MAX_PER_DAY = 30
     private val lastBySender = HashMap<String, Long>()
     private val sent = ArrayDeque<Long>()
+
+    /** How long until this conversation may get its next automatic reply: 0 now, -1 when the daily cap is used up. */
+    @Synchronized fun waitMs(sender: String, now: Long): Long {
+        while (sent.isNotEmpty() && now - sent.first() > 24 * 3_600_000L) sent.removeFirst()
+        if (sent.size >= MAX_PER_DAY) return -1
+        val last = lastBySender[AutopilotPolicy.norm(sender)] ?: return 0
+        return (last + PER_CONVERSATION_MS - now).coerceAtLeast(0)
+    }
 
     @Synchronized fun allow(sender: String, now: Long): Boolean {
         while (sent.isNotEmpty() && now - sent.first() > 24 * 3_600_000L) sent.removeFirst()
@@ -164,7 +174,9 @@ object Notifier {
 
 /** Reads message notifications and writes a draft for review (or, in AUTO mode, a reply that goes out by itself), according to the user's chosen mode. */
 class AzNotificationListener : NotificationListenerService() {
-    private val pool = Executors.newSingleThreadExecutor()
+    private val pool = Executors.newSingleThreadScheduledExecutor()
+    /** The newest message being answered in each conversation, so an older reply is never sent after a follow-up arrived. */
+    private val latest = ConcurrentHashMap<String, String>()
     private val seen = LinkedHashSet<String>()
 
     override fun onListenerConnected() { connected = true; instance = this; Scheduler.apply(this, AutopilotStore.get(this).load().digestMinutes); catchUp() }
@@ -208,11 +220,13 @@ class AzNotificationListener : NotificationListenerService() {
         if (AutopilotPolicy.decide(settings, Incoming(msg.sender, msg.text, msg.isGroup)) is Decision.Ignore) return false
         RecentInbox.add(msg.sender, msg.text, now)
         val pkg = sbn.packageName
-        pool.execute { try { process(msg, action, pkg, key) } catch (_: Throwable) { } }
+        val chat = sbn.key
+        latest[chat] = key
+        pool.execute { try { process(msg, action, pkg, key, chat) } catch (_: Throwable) { } }
         return true
     }
 
-    private fun process(msg: Parsed, action: Notification.Action?, packageName: String, key: String) {
+    private fun process(msg: Parsed, action: Notification.Action?, packageName: String, key: String, chat: String) {
         val store = AutopilotStore.get(this)
         val decision = AutopilotPolicy.decide(store.load(), Incoming(msg.sender, msg.text, msg.isGroup))
         if (decision !is Decision.Draft) { return }
@@ -224,10 +238,29 @@ class AzNotificationListener : NotificationListenerService() {
         if (current.mode == AutopilotMode.OFF || current.paused) return
         val warning = if (AutopilotPolicy.draftAddsNoDetails(msg.text, reply)) "" else "This draft mentions details that were not in their message. Check them before sending."
         val label = AutopilotApps.labels[packageName] ?: appLabel(packageName)
-        val canSendNow = decision.auto && current.mode == AutopilotMode.AUTO && action != null && warning.isEmpty() && AutoSendLimiter.allow(msg.sender, System.currentTimeMillis())
-        if (canSendNow && Notifier.autoSend(this, action!!, msg.sender, reply, label)) { store.markAnswered(key); return }
-        store.log("drafted", msg.sender, "Draft ready · $label")
-        Notifier.postDraft(this, PendingDraft(Notifier.newId(), action, msg.sender, msg.text, reply, packageName, label, warning))
+        val draft = PendingDraft(Notifier.newId(), action, msg.sender, msg.text, reply, packageName, label, warning)
+        if (decision.auto && current.mode == AutopilotMode.AUTO && action != null && warning.isEmpty()) deliver(draft, key, chat, false) else post(draft)
+    }
+
+    /** Sends an automatic reply now, or once the conversation's minute is up. Falls back to a draft when it cannot be sent. */
+    private fun deliver(d: PendingDraft, key: String, chat: String, waited: Boolean) {
+        if (latest[chat] != key) return                                                      // a follow-up arrived; its reply covers this one
+        val store = AutopilotStore.get(this)
+        val now = store.load()
+        if (now.mode == AutopilotMode.OFF || now.paused) return
+        // After waiting, the message must still be unread: the user may have answered it themselves.
+        if (waited && activeNotifications.orEmpty().none { it.key == chat }) return
+        if (now.mode == AutopilotMode.AUTO) {
+            val wait = AutoSendLimiter.waitMs(d.sender, System.currentTimeMillis())
+            if (wait > 0) { pool.schedule({ try { deliver(d, key, chat, true) } catch (_: Throwable) { } }, wait + 500, TimeUnit.MILLISECONDS); return }
+            if (AutoSendLimiter.allow(d.sender, System.currentTimeMillis()) && Notifier.autoSend(this, d.action!!, d.sender, d.reply, d.appLabel)) { store.markAnswered(key); return }
+        }
+        post(d)
+    }
+
+    private fun post(d: PendingDraft) {
+        AutopilotStore.get(this).log("drafted", d.sender, "Draft ready · ${d.appLabel}")
+        Notifier.postDraft(this, d)
     }
 
     private fun appLabel(pkg: String): String = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { "the app" }

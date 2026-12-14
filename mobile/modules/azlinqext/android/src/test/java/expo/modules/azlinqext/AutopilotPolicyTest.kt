@@ -101,9 +101,10 @@ class AutopilotPolicyTest {
     @Test fun autoRepliesAreRateLimited() {
         AutoSendLimiter.reset()
         assertTrue(AutoSendLimiter.allow("Ama", 1_000))
-        assertFalse("same chat within 3 minutes", AutoSendLimiter.allow("ama", 1_000 + 60_000))
+        assertFalse("same chat within a minute", AutoSendLimiter.allow("ama", 1_000 + 30_000))
+        assertEquals("the follow-up waits for the rest of the minute", 30_000L, AutoSendLimiter.waitMs("Ama", 1_000 + 30_000))
         assertTrue("another chat is fine", AutoSendLimiter.allow("Kofi", 2_000))
-        assertTrue("the same chat after 3 minutes", AutoSendLimiter.allow("Ama", 1_000 + AutoSendLimiter.PER_CONVERSATION_MS + 1))
+        assertTrue("the same chat after a minute", AutoSendLimiter.allow("Ama", 1_000 + AutoSendLimiter.PER_CONVERSATION_MS + 1))
         AutoSendLimiter.reset()
         for (i in 1..AutoSendLimiter.MAX_PER_DAY) assertTrue(AutoSendLimiter.allow("chat$i", 10_000L + i))
         assertFalse("daily cap", AutoSendLimiter.allow("one-more", 20_000))

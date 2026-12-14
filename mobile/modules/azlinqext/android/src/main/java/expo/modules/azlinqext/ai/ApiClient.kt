@@ -17,8 +17,6 @@ class ApiClient(
     private val inProgressPolls: Int = 30,
     private val pollDelayMs: Long = 3_000,
 ) {
-    private val refreshLock = Any()
-
     fun entitlements(): Entitlements {
         val json = authorized("GET", "/api/linqext/entitlements", null, 8_000)
         val parsed = Entitlements.parse(json)
@@ -122,6 +120,8 @@ class ApiClient(
 
     companion object {
         private const val EXPIRY_MARGIN_MS = 60_000L
+        /** Shared by the keyboard and Autopilot: two renewals at once would look like a stolen key and disconnect the keyboard. */
+        private val refreshLock = Any()
         private const val REPLY_TIMEOUT_MS = 60_000
 
         /** Parses the server's `2026-01-31T12:00:00.000Z` timestamps (java.time needs Android 8; this works on 7). */
