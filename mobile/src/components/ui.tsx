@@ -5,13 +5,13 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "@/lib/theme";
 
 /** "←" at the top of a page that has no header of its own: goes back, or to the chat if there is nothing behind it. */
-export function BackBar({ label = "Back" }: { label?: string }) {
+export function BackBar({ label = "Back", style }: { label?: string; style?: ViewStyle }) {
   const t = useRouter();
   const c = useTheme();
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={10} onPress={() => (t.canGoBack() ? t.back() : t.replace("/"))}
-      style={{ flexDirection: "row", alignItems: "center", alignSelf: "flex-start", paddingHorizontal: 12, paddingTop: 8, paddingBottom: 4 }}>
-      <Text style={{ color: c.ink, fontSize: 30, lineHeight: 32 }}>{"\u2190"}</Text>
+      style={[{ flexDirection: "row", alignItems: "baseline", alignSelf: "flex-start", paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 }, style]}>
+      <Text style={{ color: c.ink, fontSize: 22, lineHeight: 28 }}>{"\u2190"}</Text>
       <Text style={{ color: c.ink, fontSize: 16, marginLeft: 8 }}>{label}</Text>
     </Pressable>
   );

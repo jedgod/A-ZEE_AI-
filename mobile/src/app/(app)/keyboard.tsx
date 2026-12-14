@@ -3,6 +3,7 @@ import { AppState, PermissionsAndroid, Platform, Switch, Text, View } from "reac
 import { useFocusEffect } from "expo-router";
 import { Body, Button, Card, ErrorText, Screen, Title } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
+import { loadKeyboardChoices, saveKeyboardChoices, type KeyboardChoices } from "@/lib/storage";
 import { connectKeyboard, getPlan, setReplyConsent, setTypingConsent, type Plan } from "@/lib/keyboard";
 import { useTheme } from "@/lib/theme";
 import { getStatus, keyboardSupported, openKeyboardSettings, showKeyboardPicker, type KeyboardStatus } from "../../../modules/azlinqext";
@@ -18,6 +19,8 @@ export default function KeyboardSetup() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [mic, setMic] = useState(false);
+  const [cached, setCached] = useState<KeyboardChoices | null>(null);
+  const [draft, setDraft] = useState<KeyboardChoices | null>(null); // switched but not yet saved
 
   const refresh = useCallback(async () => {
     if (Platform.OS === "android") setMic(await PermissionsAndroid.check("android.permission.RECORD_AUDIO" as never).catch(() => false));
@@ -31,19 +34,32 @@ export default function KeyboardSetup() {
     return () => sub.remove();
   }, [refresh]);
 
-  const consented = plan?.consent.replyAssist === true;
+  useEffect(() => { if (user) void loadKeyboardChoices(user.id).then(setCached); }, [user]);
+  useEffect(() => {
+    if (user && plan) void saveKeyboardChoices(user.id, { replies: plan.consent.replyAssist, typing: plan.consent.typing });
+  }, [user, plan]);
+
+  const saved: KeyboardChoices | null = plan ? { replies: plan.consent.replyAssist, typing: plan.consent.typing } : cached;
+  const shown = draft ?? saved;
+  const dirty = !!draft && !!saved && (draft.replies !== saved.replies || draft.typing !== saved.typing);
+  const consented = saved?.replies === true;
   const linkedToMe = status.linked && status.linkedUserId === user?.id;
 
-  async function toggleConsent(value: boolean) {
-    if (!user) return;
+  async function save() {
+    if (!user || !draft || !saved) return;
     setBusy(true); setError("");
-    try { await setReplyConsent(value, user.id); await refresh(); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-  }
-  async function toggleTyping(value: boolean) {
-    setBusy(true); setError("");
-    try { await setTypingConsent(value); await refresh(); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    let failure = "";
+    try {
+      // Changing the first switch also resets "Suggest as I type" on the server, so it is sent second.
+      if (draft.replies !== saved.replies) {
+        await setReplyConsent(draft.replies, user.id);
+        if (draft.typing) await setTypingConsent(true);
+      } else await setTypingConsent(draft.typing);
+      setDraft(null);
+    } catch (e) { failure = (e as Error).message; }
+    await refresh();
+    if (failure) setError(failure);
+    setBusy(false);
   }
   async function reconnect() {
     if (!user) return;
@@ -77,14 +93,15 @@ export default function KeyboardSetup() {
         <Body style={{ marginTop: 8 }}>{plan?.disclosure ?? "Your text is processed by A-Zee and by the external AI services A-Zee uses to write the result."}</Body>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 12 }}>
           <Text style={{ color: t.ink, fontSize: 15, flex: 1, paddingRight: 12 }}>Let AZLinqext write, rewrite and translate text I choose</Text>
-          <Switch accessibilityLabel="Allow AZLinqext to process text I choose with external AI services" value={consented} disabled={busy || !plan} onValueChange={toggleConsent} trackColor={{ true: t.accent }} />
+          <Switch accessibilityLabel="Allow AZLinqext to process text I choose with external AI services" value={shown?.replies === true} disabled={busy || !plan} onValueChange={replies => setDraft({ replies, typing: replies && shown?.typing === true })} trackColor={{ true: t.accent }} />
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 14, opacity: consented ? 1 : 0.5 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 14, opacity: shown?.replies ? 1 : 0.5 }}>
           <Text style={{ color: t.ink, fontSize: 15, flex: 1, paddingRight: 12 }}>Suggest as I type</Text>
-          <Switch accessibilityLabel="Suggest improved wording as I type" value={plan?.consent.typing === true} disabled={busy || !consented} onValueChange={toggleTyping} trackColor={{ true: t.accent }} />
+          <Switch accessibilityLabel="Suggest improved wording as I type" value={shown?.typing === true} disabled={busy || !plan || !shown?.replies} onValueChange={typing => setDraft({ replies: true, typing })} trackColor={{ true: t.accent }} />
         </View>
-        <Body muted style={{ marginTop: 6 }}>Off by default. When on, the keyboard pauses about 1.5 seconds after you type (at least 15 characters, and never in private fields) and offers one improved version of what you wrote, which you tap to use. This sends the text you are typing to A-Zee, so it is a separate choice. Each suggestion counts as a reply (up to {plan?.typing.dailyCap ?? 20} a day on your plan), and you can hide the whole bar from the keyboard.</Body>
-        <Body muted style={{ marginTop: 8 }}>You can turn this off any time. That disconnects the keyboard immediately. Deleting your account removes everything.</Body>
+        <Button title={dirty ? "Save" : saved ? "Saved \u2713" : "Loading\u2026"} variant={dirty ? "primary" : "outline"} onPress={() => void save()} busy={busy} disabled={!dirty || !plan} style={{ marginTop: 12 }} />
+        <Body muted style={{ marginTop: 10 }}>Off by default. When on, the keyboard pauses about 1.5 seconds after you type (at least 15 characters, and never in private fields) and offers one improved version of what you wrote, which you tap to use. This sends the text you are typing to A-Zee, so it is a separate choice. Each suggestion counts as a reply (up to {plan?.typing.dailyCap ?? 20} a day on your plan), and you can hide the whole bar from the keyboard.</Body>
+        <Body muted style={{ marginTop: 8 }}>You can turn this off any time. Saving with it off disconnects the keyboard. Deleting your account removes everything.</Body>
       </Card>
 
       <Card style={{ marginBottom: 14, opacity: consented ? 1 : 0.5 }}>
@@ -101,7 +118,7 @@ export default function KeyboardSetup() {
 
       <Card style={{ marginBottom: 14 }}>
         {step(4, linkedToMe, "Connected to your account")}
-        <Body muted>{linkedToMe ? "The keyboard is signed in with its own limited key. It can write replies and nothing else, and it stops working when you sign out of A-Zee." : consented ? "The keyboard isn't connected yet." : "Connects when you turn on AI replies above."}</Body>
+        <Body muted>{linkedToMe ? "The keyboard is signed in with its own limited key. It can write replies and nothing else, and it stops working when you sign out of A-Zee." : consented ? "The keyboard isn't connected yet." : "Connects when you save with AI replies on."}</Body>
         {consented && !linkedToMe ? <Button title="Connect keyboard" onPress={reconnect} busy={busy} style={{ marginTop: 10 }} /> : null}
       </Card>
 

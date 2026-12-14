@@ -32,6 +32,15 @@ export async function getInstallId(): Promise<string> {
   return installId;
 }
 
+export type KeyboardChoices = { replies: boolean; typing: boolean };
+/** The keyboard switches as last saved, so the screen can show them before the server answers. */
+export async function loadKeyboardChoices(userId: string): Promise<KeyboardChoices | null> {
+  try { return JSON.parse((await SecureStore.getItemAsync(`azee.keyboard.${userId}`)) ?? "null"); } catch { return null; }
+}
+export async function saveKeyboardChoices(userId: string, choices: KeyboardChoices): Promise<void> {
+  try { await SecureStore.setItemAsync(`azee.keyboard.${userId}`, JSON.stringify(choices), ACCESSIBLE); } catch { /* the server copy is what counts */ }
+}
+
 /** A random RFC 4122 v4 UUID for new chats (the server requires UUIDs). */
 export function newId(): string {
   return Crypto.randomUUID();
