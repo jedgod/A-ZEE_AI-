@@ -1,0 +1,101 @@
+{
+  "indexSize": 22,
+  "cohorts": {
+    "WhatsApp-like JPEG": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 19,
+      "cropHit": 21,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Facebook-like resized crop": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 0,
+      "cropHit": 16,
+      "baselineFalse": 0,
+      "cropFalse": 1
+    },
+    "TikTok-like portrait frame": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 0,
+      "cropHit": 11,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Signal-like JPEG": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 17,
+      "cropHit": 21,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Telegram-like JPEG": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 18,
+      "cropHit": 21,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Social-media WebP crop": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 0,
+      "cropHit": 16,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Screenshot with UI margins": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 0,
+      "cropHit": 16,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Watermark overlay": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 18,
+      "cropHit": 21,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Off-center crop": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 0,
+      "cropHit": 12,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Screenshot of a crop": {
+      "positive": 22,
+      "negative": 0,
+      "baselineHit": 0,
+      "cropHit": 12,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Unrelated same-layout lookalikes": {
+      "positive": 0,
+      "negative": 12,
+      "baselineHit": 0,
+      "cropHit": 0,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    },
+    "Unindexed map thumbnails": {
+      "positive": 0,
+      "negative": 22,
+      "baselineHit": 0,
+      "cropHit": 0,
+      "baselineFalse": 0,
+      "cropFalse": 0
+    }
+  }
+}

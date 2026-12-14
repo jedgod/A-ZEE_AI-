@@ -1,0 +1,13 @@
+{
+  "sources": [
+    {
+      "image": "approved-archive/bridge.jpg",
+      "pageUrl": "https://archive.example.org/photos/bridge",
+      "observedAt": "2025-06-02T14:30:00Z",
+      "publisher": "Example Archive",
+      "caption": "The old bridge reopened on June 2.",
+      "comparisonAllowed": false
+    }
+  ],
+  "commons": []
+}

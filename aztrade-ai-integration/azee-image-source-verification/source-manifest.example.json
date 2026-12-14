@@ -1,0 +1,16 @@
+{
+  "sources": [
+    {
+      "image": "./approved/archived-photo.jpg",
+      "pageUrl": "https://example.org/archive/story",
+      "observedAt": "2026-01-01T00:00:00Z"
+    },
+    {
+      "imageUrl": "https://images.example.org/public-photo.jpg",
+      "pageUrl": "https://example.org/stories/public-photo"
+    }
+  ],
+  "commons": [
+    { "category": "Category:Featured pictures of Saturn", "limit": 15 }
+  ]
+}

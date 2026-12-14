@@ -1,0 +1,658 @@
+diff --git a/app/api/vision/scans/[id]/caption/route.ts b/app/api/vision/scans/[id]/caption/route.ts
+new file mode 100644
+index 0000000..eab2fd2
+--- /dev/null
++++ b/app/api/vision/scans/[id]/caption/route.ts
+@@ -0,0 +1,31 @@
++import { z } from "zod";
++import { chatAllowed } from "@/lib/chat/web";
++import { body, handle, NO_STORE, sidebarOwner } from "@/lib/sidebar-route";
++import { checkCaption } from "@/lib/vision/caption";
++import { getCaption, getScan, saveCaption } from "@/lib/vision/scans";
++
++export const runtime = "nodejs";
++type Context = { params: Promise<{ id: string }> };
++const schema = z.object({ caption: z.string().trim().min(1).max(1000).refine(value => !value.includes("\0")) }).strict();
++const missing = () => Response.json({ error: "SCAN_NOT_FOUND" }, { status: 404, headers: NO_STORE });
++
++export function GET(request: Request, context: Context) {
++  return handle(async () => {
++    const owner = await sidebarOwner(request);
++    const row = await getCaption(owner, (await context.params).id);
++    return row ? Response.json({ data: row.result ? row : null }, { headers: NO_STORE }) : missing();
++  });
++}
++
++export function POST(request: Request, context: Context) {
++  return handle(async () => {
++    const owner = await sidebarOwner(request, true);
++    if (!await chatAllowed(request)) return Response.json({ error: "RATE_LIMITED" }, { status: 429, headers: { ...NO_STORE, "Retry-After": "60" } });
++    const { id } = await context.params;
++    const { caption } = schema.parse(await body(request, 8192));
++    const scan = await getScan(owner, id);
++    if (!scan) return missing();
++    const row = await saveCaption(owner, id, caption, checkCaption(caption, scan.verification?.publicIndex?.matches ?? []));
++    return row ? Response.json({ data: row }, { headers: NO_STORE }) : missing();
++  });
++}
+diff --git a/app/api/vision/scans/[id]/compare/[source]/route.ts b/app/api/vision/scans/[id]/compare/[source]/route.ts
+new file mode 100644
+index 0000000..6c3a3df
+--- /dev/null
++++ b/app/api/vision/scans/[id]/compare/[source]/route.ts
+@@ -0,0 +1,40 @@
++import { open } from "node:fs/promises";
++import { join } from "node:path";
++import { handle, NO_STORE, sidebarOwner } from "@/lib/sidebar-route";
++import { comparisonIsAllowed } from "@/lib/vision/matches";
++import { getScan } from "@/lib/vision/scans";
++
++export const runtime = "nodejs";
++const MAX_BYTES = 512_000;
++const missing = () => Response.json({ error: "COMPARISON_NOT_FOUND" }, { status: 404, headers: NO_STORE });
++
++export function GET(request: Request, context: { params: Promise<{ id: string; source: string }> }) {
++  return handle(async () => {
++    const owner = await sidebarOwner(request);
++    const { id, source } = await context.params;
++    const dir = process.env.AZ_IMAGE_PREVIEW_DIR;
++    if (!dir || !/^[a-f0-9]{64}$/.test(source)) return missing();
++    const scan = await getScan(owner, id);
++    if (!await comparisonIsAllowed(source, scan?.verification?.publicIndex?.matches ?? [])) return missing();
++    const file = await open(join(dir, `${source}.jpg`), "r").catch((error: NodeJS.ErrnoException) => {
++      if (error.code === "ENOENT") return null;
++      throw error;
++    });
++    if (!file) return missing();
++    try {
++      const info = await file.stat();
++      if (!info.isFile() || info.size < 3 || info.size > MAX_BYTES) return missing();
++      const bytes = new Uint8Array(info.size + 1);
++      let offset = 0;
++      while (offset < bytes.length) {
++        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
++        if (!bytesRead) break;
++        offset += bytesRead;
++      }
++      if (offset !== info.size || bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) return missing();
++      return new Response(bytes.subarray(0, offset), {
++        headers: { ...NO_STORE, "Content-Type": "image/jpeg", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" },
++      });
++    } finally { await file.close(); }
++  });
++}
+diff --git a/components/ai-detection-card.tsx b/components/ai-detection-card.tsx
+index 72f8fa9..c440fe4 100644
+--- a/components/ai-detection-card.tsx
++++ b/components/ai-detection-card.tsx
+@@ -1,3 +1,5 @@
++import { ImageTrace } from "@/components/image-trace";
++import type { Match } from "@/lib/vision/matches";
+ import { ScanSearch, Trash2 } from "lucide-react";
+ import { Badge } from "@/components/ui/badge";
+ 
+@@ -12,7 +14,7 @@ export type AiDetectionResult = {
+   verification?: {
+     publicIndex: {
+       status: "checked" | "not_configured" | "unavailable";
+-      matches: { url: string; observedAt: string; kind: "exact" | "possible"; provider?: string }[];
++      matches: Match[];
+       indexedImages?: number;
+     };
+   } | null;
+@@ -30,7 +32,7 @@ export function AiDetectionCard({ result, onDelete }: { result: AiDetectionResul
+   const v = resultIsCurrent ? VERDICTS[result.verdict] ?? VERDICTS.INCONCLUSIVE : VERDICTS.INCONCLUSIVE;
+   const index = result.verification?.publicIndex;
+   return (
+-    <div className="my-2 max-w-xs overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/95">
++    <div className="my-2 max-w-md overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/95">
+       <div className="flex items-center justify-between border-b border-zinc-800/80 px-3.5 py-2.5">
+         <div className="flex items-center gap-1.5"><ScanSearch className="h-4 w-4 text-rose-400" /><span className="text-xs font-semibold text-zinc-200">A-Zee AI Detector</span></div>
+         <div className="flex items-center gap-1.5">
+@@ -59,14 +61,11 @@ export function AiDetectionCard({ result, onDelete }: { result: AiDetectionResul
+             <p className="text-zinc-400">{index.status === "checked"
+               ? `${index.matches.length ? "Showing " + index.matches.length + " matches." : "No matches found."} A-Zee index: ${index.indexedImages ?? 0} source entries.`
+               : index.status === "unavailable" ? "The A-Zee index could not be checked." : "Public matching is not configured."}</p>
+-            {index.matches.map(match => (
+-              <div key={match.url}>
+-                <p className="text-zinc-300">{match.kind === "exact" ? "Exact file" : "Possible visual match"} · Observed {match.observedAt.slice(0, 10)}{match.provider ? ` · ${match.provider}` : ""}</p>
+-                {match.url.startsWith("https://") && <a className="break-all text-sky-300 underline" href={match.url} target="_blank" rel="noopener noreferrer">{match.url}</a>}
+-              </div>
+-            ))}
+           </div>
+         )}
++        {result.scanId && index?.status === "checked" && index.matches.length > 0 && (
++          <ImageTrace key={result.scanId} scanId={result.scanId} matches={index.matches} original={result.previewUrl} />
++        )}
+         {resultIsCurrent && result.signals.length ? (
+           <div className="space-y-1.5">
+             <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Forensic Signals</p>
+diff --git a/components/image-trace.tsx b/components/image-trace.tsx
+new file mode 100644
+index 0000000..4f9a069
+--- /dev/null
++++ b/components/image-trace.tsx
+@@ -0,0 +1,106 @@
++"use client";
++
++import { useEffect, useState, type FormEvent } from "react";
++import type { Match } from "@/lib/vision/matches";
++import type { CaptionResult } from "@/lib/vision/caption";
++
++type SavedCaption = { caption: string; result: CaptionResult };
++
++const captionLabels = {
++  same_wording: "This wording appears in an indexed caption.",
++  different_wording: "The indexed captions use different wording.",
++  insufficient_evidence: "No recorded caption from an exact file match.",
++};
++
++function SourceLink({ match }: { match: Pick<Match, "url" | "publisher"> }) {
++  let host: string;
++  try {
++    const url = new URL(match.url);
++    if (url.protocol !== "https:" || url.username || url.password) return null;
++    host = url.hostname;
++  } catch { return null; }
++  return <a className="break-words text-sky-300 underline" href={match.url} target="_blank" rel="noopener noreferrer">{match.publisher || host}</a>;
++}
++
++export function ImageTrace({ scanId, matches, original }: { scanId: string; matches: Match[]; original?: string }) {
++  const base = `/api/vision/scans/${encodeURIComponent(scanId)}`;
++  const items = [...matches].sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
++  const [selected, setSelected] = useState<Match>();
++  const [caption, setCaption] = useState("");
++  const [saved, setSaved] = useState<SavedCaption | null>(null);
++  const [error, setError] = useState("");
++  const [busy, setBusy] = useState(false);
++  const [previewFailed, setPreviewFailed] = useState(false);
++
++  useEffect(() => {
++    const controller = new AbortController();
++    fetch(`${base}/caption`, { signal: controller.signal })
++      .then(async response => {
++        if (!response.ok) throw new Error();
++        const { data } = await response.json();
++        if (!controller.signal.aborted && data) setSaved(current => current ?? data);
++      }).catch(() => undefined);
++    return () => controller.abort();
++  }, [base]);
++
++  async function submit(event: FormEvent<HTMLFormElement>) {
++    event.preventDefault();
++    if (busy || !caption.trim()) return;
++    setBusy(true);
++    setError("");
++    try {
++      const response = await fetch(`${base}/caption`, {
++        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ caption }),
++      });
++      if (!response.ok) {
++        setError(response.status === 429 ? "Too many checks. Try again in a minute." : "Caption check unavailable. Try again.");
++        return;
++      }
++      setSaved((await response.json()).data);
++    } catch { setError("Caption check unavailable. Try again."); }
++    finally { setBusy(false); }
++  }
++
++  return <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs">
++    <h3 className="font-semibold text-zinc-100">Trace this image</h3>
++    <p className="text-zinc-400">Ordered by when these matches were observed in the index. The earliest result may be a repost.</p>
++    <ol className="space-y-3 border-l border-zinc-700 pl-3">
++      {items.map(match => <li key={match.url} className="space-y-1">
++        <p className="text-zinc-200"><time dateTime={match.observedAt}>{match.observedAt.slice(0, 10)}</time> · {match.kind === "exact" ? "Exact file" : "Possible visual match"}</p>
++        <SourceLink match={match} />
++        {match.caption && <blockquote className="break-words text-zinc-400">{match.caption}</blockquote>}
++        {match.previewId && <button type="button" aria-expanded={selected?.url === match.url} onClick={() => {
++          setPreviewFailed(false);
++          setSelected(selected?.url === match.url ? undefined : match);
++        }} className="block min-h-8 underline text-sky-300">Compare images</button>}
++      </li>)}
++    </ol>
++    {selected?.previewId && <div className="grid grid-cols-2 gap-2 text-zinc-200">
++      <figure className="space-y-1">
++        <figcaption>Your upload</figcaption>
++        {/* eslint-disable-next-line @next/next/no-img-element */}
++        {original ? <img src={original} alt="Uploaded image" className="w-full rounded object-contain" /> : <p className="text-zinc-400">Rescan to view your upload here.</p>}
++      </figure>
++      <figure className="space-y-1">
++        <figcaption>Indexed image</figcaption>
++        {/* eslint-disable-next-line @next/next/no-img-element */}
++        {previewFailed ? <p className="text-zinc-400">Preview unavailable.</p> : <img src={`${base}/compare/${selected.previewId}`} onError={() => setPreviewFailed(true)} alt="Indexed source image" className="w-full rounded object-contain" />}
++      </figure>
++    </div>}
++    <form onSubmit={submit} className="space-y-2 border-t border-zinc-800 pt-3">
++      <label className="block font-semibold text-zinc-100">
++        Check a caption
++        <textarea value={caption} onChange={event => setCaption(event.target.value)} maxLength={1000} rows={3}
++          placeholder="Paste the caption that came with the image" className="mt-2 w-full rounded border border-zinc-700 bg-zinc-900 p-2 text-zinc-100" />
++      </label>
++      <button type="submit" disabled={busy || !caption.trim()} className="min-h-9 rounded bg-sky-300 px-3 font-semibold text-zinc-950 disabled:opacity-50">{busy ? "Checking…" : "Check wording"}</button>
++      {error && <p role="alert" className="text-rose-300">{error}</p>}
++    </form>
++    {saved && <div aria-live="polite" className="space-y-1 text-zinc-300">
++      <p>{captionLabels[saved.result.status]}</p>
++      <p className="break-words">Caption checked: {saved.caption}</p>
++      {saved.result.sources.map(source => <blockquote key={source.url} className="break-words">“{source.caption}” · <SourceLink match={source} /></blockquote>)}
++      <p className="text-zinc-400">A wording comparison alone cannot verify the claim.</p>
++    </div>}
++  </section>;
++}
+diff --git a/lib/vision/caption.ts b/lib/vision/caption.ts
+new file mode 100644
+index 0000000..8e44c1f
+--- /dev/null
++++ b/lib/vision/caption.ts
+@@ -0,0 +1,21 @@
++import type { Match } from "./matches";
++
++export type CaptionResult = {
++  status: "same_wording" | "different_wording" | "insufficient_evidence";
++  sources: (Pick<Match, "url" | "observedAt" | "publisher"> & { caption: string })[];
++};
++
++function normalize(value: string): string {
++  return value.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ");
++}
++
++export function checkCaption(claim: string, matches: Match[]): CaptionResult {
++  const sources = matches.flatMap(({ kind, caption, url, observedAt, publisher }) =>
++    kind === "exact" && caption?.trim() ? [{ url, caption, observedAt, publisher }] : [],
++  );
++  return {
++    status: sources.length === 0 ? "insufficient_evidence"
++      : sources.some(source => normalize(source.caption) === normalize(claim)) ? "same_wording" : "different_wording",
++    sources,
++  };
++}
+diff --git a/lib/vision/matches.ts b/lib/vision/matches.ts
+index 3845736..b47de18 100644
+--- a/lib/vision/matches.ts
++++ b/lib/vision/matches.ts
+@@ -2,15 +2,18 @@ import "server-only";
+ import { open, stat } from "node:fs/promises";
+ import { distance, type fingerprint } from "./fingerprint";
+ 
+-export type Match = { url: string; observedAt: string; kind: "exact" | "possible"; provider?: string };
+-export type IndexEntry = { url: string; observedAt: string; sha256: string; dhash: string | null; provider?: string; ratio?: number };
++export type Match = { url: string; observedAt: string; kind: "exact" | "possible"; provider?: string; caption?: string; publisher?: string; previewId?: string };
++export type IndexEntry = { url: string; observedAt: string; sha256: string; dhash: string | null; provider?: string; ratio?: number; caption?: string; publisher?: string; comparisonAllowed?: boolean };
+ type Fingerprint = Awaited<ReturnType<typeof fingerprint>>;
+ 
+ function isEntry(value: unknown): value is IndexEntry {
+   if (!value || typeof value !== "object") return false;
+-  const { url, observedAt, sha256, dhash, provider, ratio } = value as Partial<IndexEntry>;
++  const { url, observedAt, sha256, dhash, provider, ratio, caption, publisher, comparisonAllowed } = value as Partial<IndexEntry>;
+   if (typeof url !== "string" || url.length > 2048 || typeof observedAt !== "string" ||
+     !Number.isFinite(Date.parse(observedAt)) ||
++    caption !== undefined && (typeof caption !== "string" || caption.length > 1000) ||
++    publisher !== undefined && (typeof publisher !== "string" || publisher.length > 160) ||
++    comparisonAllowed !== undefined && typeof comparisonAllowed !== "boolean" ||
+     provider !== undefined && (typeof provider !== "string" || provider.length > 80) ||
+     ratio !== undefined && (typeof ratio !== "number" || !Number.isFinite(ratio) || ratio <= 0) || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) ||
+     !(dhash === null || (typeof dhash === "string" && /^[a-f0-9]{16}$/.test(dhash)))) return false;
+@@ -21,16 +24,17 @@ function isEntry(value: unknown): value is IndexEntry {
+ }
+ 
+ export function findMatches(query: Fingerprint, entries: IndexEntry[]): Match[] {
+-  const ranked = entries.flatMap<Match & { score: number }>(({ url, observedAt, sha256, dhash, provider, ratio }) => {
+-    if (query.sha256 === sha256) return [{ url, observedAt, provider, kind: "exact" as const, score: -1 }];
++  const ranked = entries.flatMap<Match & { score: number }>(({ url, observedAt, sha256, dhash, provider, ratio, caption, publisher, comparisonAllowed }) => {
++    const source = { url, observedAt, provider, caption, publisher, previewId: comparisonAllowed ? sha256 : undefined };
++    if (query.sha256 === sha256) return [{ ...source, kind: "exact" as const, score: -1 }];
+     if (ratio && Math.abs(Math.log(query.ratio / ratio)) > 0.08) return [];
+     const score = query.dhash && dhash ? distance(query.dhash, dhash) : 65;
+-    return score <= 8 ? [{ url, observedAt, provider, kind: "possible" as const, score }] : [];
++    return score <= 8 ? [{ ...source, kind: "possible" as const, score }] : [];
+   });
+   ranked.sort((a, b) => a.score - b.score || Date.parse(a.observedAt) - Date.parse(b.observedAt));
+   const unique = new Map<string, Match>();
+-  for (const { url, observedAt, kind, provider } of ranked) {
+-    if (!unique.has(url)) unique.set(url, { url, observedAt, kind, ...(provider ? { provider } : {}) });
++  for (const { score: _score, ...match } of ranked) {
++    if (!unique.has(match.url)) unique.set(match.url, match);
+     if (unique.size === 8) break;
+   }
+   return [...unique.values()];
+@@ -58,20 +62,35 @@ async function loadIndex(path: string): Promise<IndexEntry[]> {
+   } finally { await file.close(); }
+ }
+ 
++async function currentEntries(path: string): Promise<IndexEntry[]> {
++  const info = await stat(path);
++  const key = JSON.stringify([path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]);
++  if (index?.key !== key) {
++    const pending = loadIndex(path).catch(error => {
++      if (index?.key === key) index = undefined;
++      throw error;
++    });
++    index = { key, entries: pending };
++  }
++  return index.entries;
++}
++
++export async function comparisonIsAllowed(source: string, matches: Match[]): Promise<boolean> {
++  const path = process.env.AZ_IMAGE_INDEX_FILE;
++  if (!path) return false;
++  const pages = new Set(matches.filter(match => match.previewId === source).map(match => match.url));
++  if (!pages.size) return false;
++  try {
++    return (await currentEntries(path)).some(entry =>
++      entry.comparisonAllowed === true && entry.sha256 === source && pages.has(entry.url));
++  } catch { return false; }
++}
++
+ export async function lookupMatches(query: Fingerprint) {
+   const path = process.env.AZ_IMAGE_INDEX_FILE;
+   if (!path) return { status: "not_configured" as const, matches: [] };
+   try {
+-    const info = await stat(path);
+-    const key = JSON.stringify([path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]);
+-    if (index?.key !== key) {
+-      const pending = loadIndex(path).catch(error => {
+-        if (index?.key === key) index = undefined;
+-        throw error;
+-      });
+-      index = { key, entries: pending };
+-    }
+-    const entries = await index.entries;
++    const entries = await currentEntries(path);
+     return { status: "checked" as const, matches: findMatches(query, entries), indexedImages: entries.length };
+   } catch { return { status: "unavailable" as const, matches: [] }; }
+ }
+diff --git a/lib/vision/scans.ts b/lib/vision/scans.ts
+index 3d3e45f..12e7614 100644
+--- a/lib/vision/scans.ts
++++ b/lib/vision/scans.ts
+@@ -1,7 +1,10 @@
+ import "server-only";
+ import { pool } from "@/lib/admin/db";
++import type { CaptionResult } from "./caption";
+ import type { Detection, PixelScores, Verdict, Verification } from "./detect";
+ 
++type CaptionCheck = { caption: string; result: CaptionResult; checkedAt: Date };
++
+ export type Scan = { scanId: string; verdict: Verdict; confidence: number; pixelScores: PixelScores | null; likelySource: string; signals: string[]; verification: Verification | null; createdAt: string };
+ 
+ const COLUMNS = `id AS "scanId", verdict, confidence, pixel_scores AS "pixelScores", COALESCE(likely_source, 'Unknown') AS "likelySource", signals, verification, created_at AS "createdAt"`;
+@@ -21,7 +24,7 @@ export async function listScans(ownerId: string, limit = 20): Promise<Scan[]> {
+ 
+ /** Deletes one of the account's own scans. False when it does not exist or belongs to someone else. */
+ export async function deleteScan(ownerId: string, id: string): Promise<boolean> {
+-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return false;
++  if (!SCAN_ID.test(id)) return false;
+   return (await pool.query(`DELETE FROM image_scans WHERE id = $1 AND owner_id = $2`, [id, ownerId])).rowCount === 1;
+ }
+ 
+@@ -29,3 +32,28 @@ export async function deleteScan(ownerId: string, id: string): Promise<boolean>
+ export async function clearScans(ownerId: string): Promise<number> {
+   return (await pool.query(`DELETE FROM image_scans WHERE owner_id = $1`, [ownerId])).rowCount ?? 0;
+ }
++
++const SCAN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++
++export async function getScan(ownerId: string, scanId: string): Promise<Scan | undefined> {
++  if (!SCAN_ID.test(scanId)) return undefined;
++  return (await pool.query<Scan>(`SELECT ${COLUMNS} FROM image_scans WHERE owner_id = $1 AND id = $2`, [ownerId, scanId])).rows[0];
++}
++
++export async function getCaption(ownerId: string, scanId: string) {
++  if (!SCAN_ID.test(scanId)) return undefined;
++  return (await pool.query<CaptionCheck | { caption: null; result: null; checkedAt: null }>(`
++    SELECT c.caption, c.result, c.checked_at AS "checkedAt"
++    FROM image_scans s LEFT JOIN image_caption_checks c ON c.scan_id = s.id
++    WHERE s.owner_id = $1 AND s.id = $2`, [ownerId, scanId])).rows[0];
++}
++
++export async function saveCaption(ownerId: string, scanId: string, caption: string, result: CaptionResult) {
++  const { rows } = await pool.query<CaptionCheck>(`
++    INSERT INTO image_caption_checks (scan_id, caption, result)
++    SELECT id, $3, $4 FROM image_scans WHERE owner_id = $1 AND id = $2 FOR KEY SHARE
++    ON CONFLICT (scan_id) DO UPDATE SET caption = EXCLUDED.caption, result = EXCLUDED.result, checked_at = clock_timestamp()
++    RETURNING caption, result, checked_at AS "checkedAt"`,
++  [ownerId, scanId, caption, JSON.stringify(result)]);
++  return rows[0];
++}
+diff --git a/migrations/046_image_caption_checks.sql b/migrations/046_image_caption_checks.sql
+new file mode 100644
+index 0000000..1f0545e
+--- /dev/null
++++ b/migrations/046_image_caption_checks.sql
+@@ -0,0 +1,6 @@
++CREATE TABLE IF NOT EXISTS image_caption_checks (
++  scan_id UUID PRIMARY KEY REFERENCES image_scans(id) ON DELETE CASCADE,
++  caption TEXT NOT NULL CHECK (char_length(caption) BETWEEN 1 AND 1000),
++  result JSONB NOT NULL CHECK (jsonb_typeof(result) = 'object'),
++  checked_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
++);
+diff --git a/scripts/index-public-images.mjs b/scripts/index-public-images.mjs
+index eb1de38..c644b84 100644
+--- a/scripts/index-public-images.mjs
++++ b/scripts/index-public-images.mjs
+@@ -1,5 +1,6 @@
+-import { open, readFile, rename, rm, writeFile } from "node:fs/promises";
++import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+ import { dirname, resolve } from "node:path";
++import sharp from "sharp";
+ import { randomUUID } from "node:crypto";
+ import { commonsSources, commonsImageHosts } from "./image-sources/commons.mjs";
+ import { fetchPublic, publicUrl } from "./image-sources/fetch-public.mjs";
+@@ -63,10 +64,20 @@ async function readLocal(image) {
+     return bytes.subarray(0, offset);
+   } finally { await file.close(); }
+ }
++const previewDir = process.env.AZ_IMAGE_PREVIEW_DIR;
++function optionalText(value, limit, name) {
++  if (value === undefined) return undefined;
++  if (typeof value !== "string" || value.length > limit || !value.trim()) throw new Error(`Invalid ${name}`);
++  return value.trim();
++}
+ const results = new Map();
+ for (const [i, entry] of manifest.entries()) {
+   try {
+     const { image, imageUrl, pageUrl, provider } = entry;
++    const caption = optionalText(entry.caption, 1000, "caption");
++    const publisher = optionalText(entry.publisher, 160, "publisher");
++    if (entry.comparisonAllowed !== undefined && typeof entry.comparisonAllowed !== "boolean") throw new Error("Invalid comparison permission");
++    if (entry.comparisonAllowed && !previewDir) throw new Error("Configure AZ_IMAGE_PREVIEW_DIR for authorized comparisons");
+     const remote = typeof imageUrl === "string";
+     const local = typeof image === "string" && image.length > 0;
+     if (remote === local) throw new Error("Provide exactly one image path or download URL");
+@@ -82,12 +93,24 @@ for (const [i, entry] of manifest.entries()) {
+       maxBytes: MAX_IMAGE_BYTES, userAgent, accept: "image/jpeg,image/png,image/webp",
+     }) : await readLocal(image);
+     const { sha256, dhash, ratio } = await fingerprint(bytes);
++    if (entry.comparisonAllowed) {
++      await mkdir(previewDir, { recursive: true, mode: 0o750 });
++      const target = resolve(previewDir, `${sha256}.jpg`);
++      const temp = `${target}.${randomUUID()}.tmp`;
++      try {
++        const preview = await sharp(bytes, { limitInputPixels: 25_000_000 }).rotate()
++          .resize(640, 640, { fit: "inside", withoutEnlargement: true }).flatten({ background: "#fff" })
++          .jpeg({ quality: 75 }).toBuffer();
++        await writeFile(temp, preview, { flag: "wx", mode: 0o640 });
++        await rename(temp, target);
++      } finally { await rm(temp, { force: true }); }
++    }
+     const key = JSON.stringify([url, sha256]);
+     const oldTime = Date.parse(observed.get(key) ?? "");
+     const declaredTime = entry.observedAt ? Date.parse(entry.observedAt) : Date.now();
+     const current = results.get(key)?.observedAt;
+     const time = Math.min(Number.isFinite(oldTime) ? oldTime : Infinity, declaredTime, current ? Date.parse(current) : Infinity);
+-    results.set(key, { url, observedAt: new Date(time).toISOString(), sha256, dhash, ratio, provider });
++    results.set(key, { url, observedAt: new Date(time).toISOString(), sha256, dhash, ratio, provider, caption, publisher, comparisonAllowed: entry.comparisonAllowed });
+   } catch (error) {
+     throw new Error(`Manifest entry ${i + 1}: ${error.message}`, { cause: error });
+   }
+diff --git a/scripts/migrate.cjs b/scripts/migrate.cjs
+index ccfb20c..09cf44d 100644
+--- a/scripts/migrate.cjs
++++ b/scripts/migrate.cjs
+@@ -11,7 +11,7 @@ async function migrate() {
+     await db.query('BEGIN');
+     await db.query('SELECT pg_advisory_xact_lock(18203001)');
+     await db.query('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+-    for (const name of ['admin.postgresql.sql', '002_admin_sessions.sql', 'extensions.postgresql.sql', '005_platform_api.sql', '006_operations_records.sql', '007_accounts_operations.sql', '008_plans_subscriptions.sql', '009_rename_pro_plans.sql', '010_access_rules.sql', '011_subscription_periods.sql', '012_sidebar.sql', '013_project_settings.sql', '014_sidebar_icons.sql', '015_chat_messages.sql', '016_search_research.sql', '017_connectors.sql', '018_code_agent.sql', '019_plugins_catalog.sql', '020_search_index.sql', '021_plugin_preferences.sql', '022_user_admin_extras.sql', '023_user_accounts.sql', '024_email_verification.sql', '025_payment_methods.sql', '026_payments_ledger.sql', '027_device_signals.sql', '028_account_deletion.sql', '029_linqext.sql', '030_linqext_keyboard.sql', '031_linqext_typing.sql', '032_linqext_modes_quota.sql', '033_aztrade_ai.sql', '034_inference_attempts.sql', '035_video_jobs.sql', '036_image_scans.sql', '037_imap_accounts.sql', '038_video_provider.sql', '039_video_uploads.sql', '040_translations.sql', '041_sidebar_aztrade.sql', '042_aztrade_daily_quota.sql', '043_monitoring.sql', '044_monitor_recurrence.sql', '045_image_scan_verification.sql']) {
++    for (const name of ['admin.postgresql.sql', '002_admin_sessions.sql', 'extensions.postgresql.sql', '005_platform_api.sql', '006_operations_records.sql', '007_accounts_operations.sql', '008_plans_subscriptions.sql', '009_rename_pro_plans.sql', '010_access_rules.sql', '011_subscription_periods.sql', '012_sidebar.sql', '013_project_settings.sql', '014_sidebar_icons.sql', '015_chat_messages.sql', '016_search_research.sql', '017_connectors.sql', '018_code_agent.sql', '019_plugins_catalog.sql', '020_search_index.sql', '021_plugin_preferences.sql', '022_user_admin_extras.sql', '023_user_accounts.sql', '024_email_verification.sql', '025_payment_methods.sql', '026_payments_ledger.sql', '027_device_signals.sql', '028_account_deletion.sql', '029_linqext.sql', '030_linqext_keyboard.sql', '031_linqext_typing.sql', '032_linqext_modes_quota.sql', '033_aztrade_ai.sql', '034_inference_attempts.sql', '035_video_jobs.sql', '036_image_scans.sql', '037_imap_accounts.sql', '038_video_provider.sql', '039_video_uploads.sql', '040_translations.sql', '041_sidebar_aztrade.sql', '042_aztrade_daily_quota.sql', '043_monitoring.sql', '044_monitor_recurrence.sql', '045_image_scan_verification.sql', '046_image_caption_checks.sql']) {
+       if ((await db.query('SELECT 1 FROM schema_migrations WHERE name=$1', [name])).rowCount) continue;
+       await db.query(fs.readFileSync(path.join(__dirname, '..', 'migrations', name), 'utf8'));
+       await db.query('INSERT INTO schema_migrations(name) VALUES($1)', [name]);
+diff --git a/tests/image-caption-postgres.test.mjs b/tests/image-caption-postgres.test.mjs
+new file mode 100644
+index 0000000..9081d3d
+--- /dev/null
++++ b/tests/image-caption-postgres.test.mjs
+@@ -0,0 +1,36 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { readFile } from "node:fs/promises";
++import { pathToFileURL } from "node:url";
++
++test("caption SQL scopes reads and writes by owner and cascades scan deletion",
++  { skip: !process.env.AZ_PGLITE_MODULE }, async () => {
++    const { PGlite } = await import(pathToFileURL(process.env.AZ_PGLITE_MODULE).href);
++    const db = new PGlite();
++    try {
++      await db.exec("CREATE TABLE image_scans (id UUID PRIMARY KEY, owner_id UUID NOT NULL)");
++      await db.exec(await readFile("migrations/045_image_scan_verification.sql", "utf8"));
++      const migration = await readFile("migrations/046_image_caption_checks.sql", "utf8");
++      await db.exec(migration);
++      await db.exec(migration);
++      const source = await readFile("lib/vision/scans.ts", "utf8");
++      const read = source.match(/`\s*(SELECT c\.caption[\s\S]+?)`/)[1];
++      const write = source.match(/`\s*(INSERT INTO image_caption_checks[\s\S]+?)`/)[1];
++      const scan = "00000000-0000-0000-0000-000000000001";
++      const owner = "00000000-0000-0000-0000-000000000002";
++      const other = "00000000-0000-0000-0000-000000000003";
++      await db.query("INSERT INTO image_scans (id, owner_id) VALUES ($1, $2)", [scan, owner]);
++      const evidence = JSON.stringify({ status: "insufficient_evidence", sources: [] });
++      assert.equal((await db.query(read, [owner, scan])).rows[0].result, null);
++      assert.equal((await db.query(write, [other, scan, "other account", evidence])).rows.length, 0);
++      assert.equal((await db.query(write, [owner, scan, "first check", evidence])).rows[0].caption, "first check");
++      assert.equal((await db.query(write, [owner, scan, "next check", evidence])).rows[0].caption, "next check");
++      assert.equal((await db.query(read, [other, scan])).rows.length, 0);
++      assert.equal((await db.query(read, [owner, scan])).rows[0].caption, "next check");
++      await db.query("DELETE FROM image_scans WHERE id = $1", [scan]);
++      assert.equal((await db.query("SELECT * FROM image_caption_checks")).rows.length, 0);
++      assert.equal((await db.query(write, [owner, scan, "deleted", evidence])).rows.length, 0);
++    } finally {
++      await db.close();
++    }
++  });
+diff --git a/tests/image-source-ingest.test.mjs b/tests/image-source-ingest.test.mjs
+index 8a2dfdf..19dd18d 100644
+--- a/tests/image-source-ingest.test.mjs
++++ b/tests/image-source-ingest.test.mjs
+@@ -57,3 +57,30 @@ test("CLI preserves the earliest observation and leaves the current index intact
+     assert.equal(await readFile(output, "utf8"), original);
+   } finally { await rm(dir, { recursive: true, force: true }); }
+ });
++
++test("CLI stores evidence metadata and creates previews only with explicit permission", async () => {
++  const dir = await mkdtemp(join(tmpdir(), "azee-ingest-preview-"));
++  try {
++    await sharp({ create: { width: 800, height: 720, channels: 3, background: "#27c" } }).png().toFile(join(dir, "image.png"));
++    const input = join(dir, "sources.json");
++    const output = join(dir, "index.json");
++    const previews = join(dir, "previews");
++    const run = () => promisify(execFile)(process.execPath,
++      ["--experimental-strip-types", "scripts/index-public-images.mjs", input, output],
++      { env: { ...process.env, AZ_IMAGE_PREVIEW_DIR: previews } });
++    const entry = { image: "image.png", pageUrl: "https://example.org/post", observedAt: "2024-01-01", caption: "Flooding in Bowie", publisher: "Example archive" };
++    await writeFile(input, JSON.stringify([entry]));
++    await run();
++    const [indexed] = JSON.parse(await readFile(output, "utf8"));
++    const path = join(previews, `${indexed.sha256}.jpg`);
++    await assert.rejects(readFile(path), { code: "ENOENT" });
++    assert.equal(indexed.caption, entry.caption);
++    assert.equal(indexed.publisher, entry.publisher);
++    await writeFile(input, JSON.stringify([{ ...entry, comparisonAllowed: true }]));
++    await run();
++    const info = await sharp(await readFile(path)).metadata();
++    assert.equal(info.format, "jpeg");
++    assert.equal(info.width, 640);
++    assert.equal(info.exif, undefined);
++  } finally { await rm(dir, { recursive: true, force: true }); }
++});
+diff --git a/tests/vision-trace.test.ts b/tests/vision-trace.test.ts
+new file mode 100644
+index 0000000..d3cd58d
+--- /dev/null
++++ b/tests/vision-trace.test.ts
+@@ -0,0 +1,75 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { mkdtemp, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import sharp from "sharp";
++
++const db = vi.hoisted(() => ({ getScan: vi.fn(), getCaption: vi.fn(), saveCaption: vi.fn() }));
++vi.mock("@/lib/vision/scans", () => db);
++vi.mock("@/lib/chat/web", () => ({ chatAllowed: async () => true }));
++vi.mock("@/lib/sidebar-route", () => ({
++  sidebarOwner: async () => "owner",
++  body: (request: Request) => request.json(),
++  handle: (work: () => Promise<Response>) => work(),
++  NO_STORE: { "Cache-Control": "no-store" },
++}));
++
++import { checkCaption } from "@/lib/vision/caption";
++import { GET as readPreview } from "@/app/api/vision/scans/[id]/compare/[source]/route";
++import { GET as readCaption, POST as postCaption } from "@/app/api/vision/scans/[id]/caption/route";
++
++const request = new Request("https://example.org");
++const id = "8f18bb75-10cd-4af9-979c-929d810aea9f";
++const source = "e".repeat(64);
++const context = { params: Promise.resolve({ id, source }) };
++const exact = { url: "https://example.org/photo", observedAt: "2024-01-01", kind: "exact" as const, caption: "Flooding in Bowie", previewId: source };
++
++beforeEach(() => vi.resetAllMocks());
++
++describe("image trace evidence", () => {
++  it("compares wording only when an exact file has a recorded caption", () => {
++    expect(checkCaption("  flooding   in BOWIE ", [exact]).status).toBe("same_wording");
++    expect(checkCaption("Flooding in Annapolis", [exact]).status).toBe("different_wording");
++    expect(checkCaption("Flooding in Bowie", [{ ...exact, kind: "possible" }]).status).toBe("insufficient_evidence");
++    expect(checkCaption("Flooding in Bowie", [{ ...exact, caption: undefined }]).sources).toEqual([]);
++  });
++
++  it("loads and writes caption evidence only for the verified owner", async () => {
++    const post = () => postCaption(new Request(request.url, { method: "POST", body: JSON.stringify({ caption: "Flooding in Bowie" }) }), context);
++    expect((await readCaption(request, context)).status).toBe(404);
++    expect((await post()).status).toBe(404);
++    expect(db.saveCaption).not.toHaveBeenCalled();
++    db.getScan.mockResolvedValue({ verification: { publicIndex: { matches: [exact] } } });
++    db.saveCaption.mockResolvedValue({ result: { status: "same_wording" } });
++    expect((await post()).status).toBe(200);
++    expect(db.saveCaption).toHaveBeenCalledWith("owner", id, "Flooding in Bowie",
++      expect.objectContaining({ status: "same_wording" }));
++  });
++
++  it("serves only JPEG previews recorded in an owned scan", async () => {
++    const dir = await mkdtemp(join(tmpdir(), "azee-preview-"));
++    vi.stubEnv("AZ_IMAGE_PREVIEW_DIR", dir);
++    const index = join(dir, "index.json");
++    vi.stubEnv("AZ_IMAGE_INDEX_FILE", index);
++    const entry = { url: exact.url, observedAt: exact.observedAt, sha256: source, dhash: null, comparisonAllowed: true };
++    await writeFile(index, JSON.stringify([entry]));
++    try {
++      const jpeg = await sharp({ create: { width: 20, height: 20, channels: 3, background: "#abc" } }).jpeg().toBuffer();
++      await writeFile(join(dir, `${source}.jpg`), jpeg);
++      expect((await readPreview(request, context)).status).toBe(404);
++      db.getScan.mockResolvedValue({ verification: { publicIndex: { matches: [] } } });
++      expect((await readPreview(request, context)).status).toBe(404);
++      db.getScan.mockResolvedValue({ verification: { publicIndex: { matches: [exact] } } });
++      expect((await readPreview(request, { params: Promise.resolve({ id, source: "../sensitive" }) })).status).toBe(404);
++      const response = await readPreview(request, context);
++      expect(response.headers.get("cache-control")).toBe("no-store");
++      expect(response.headers.get("content-type")).toBe("image/jpeg");
++      expect(Buffer.from(await response.arrayBuffer())).toEqual(jpeg);
++      await writeFile(index, JSON.stringify([{ ...entry, comparisonAllowed: false }]));
++      expect((await readPreview(request, context)).status).toBe(404);
++    } finally {
++      vi.unstubAllEnvs();
++      await rm(dir, { recursive: true, force: true });
++    }
++  });
++});

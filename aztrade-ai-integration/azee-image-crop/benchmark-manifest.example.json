@@ -1,0 +1,15 @@
+{
+  "generateProfiles": false,
+  "sources": [
+    { "id": "street-1", "path": "approved/original-1.jpg" },
+    { "id": "street-2", "path": "approved/original-2.jpg" }
+  ],
+  "queries": [
+    { "path": "approved/whatsapp-standard.jpg", "cohort": "WhatsApp / Android / standard photo", "source": "street-1" },
+    { "path": "approved/facebook-image.jpg", "cohort": "Facebook / downloaded image", "source": "street-1" },
+    { "path": "approved/tiktok-frame.png", "cohort": "TikTok / screenshot", "source": "street-1" },
+    { "path": "approved/signal-image.jpg", "cohort": "Signal / received image", "source": "street-2" },
+    { "path": "approved/telegram-image.jpg", "cohort": "Telegram / received image", "source": "street-2" },
+    { "path": "approved/lookalike.jpg", "cohort": "Unrelated lookalikes", "source": null }
+  ]
+}

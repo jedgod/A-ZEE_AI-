@@ -1,0 +1,574 @@
+diff --git a/components/image-trace.tsx b/components/image-trace.tsx
+index 4f9a069..363c93e 100644
+--- a/components/image-trace.tsx
++++ b/components/image-trace.tsx
+@@ -66,7 +66,7 @@ export function ImageTrace({ scanId, matches, original }: { scanId: string; matc
+     <p className="text-zinc-400">Ordered by when these matches were observed in the index. The earliest result may be a repost.</p>
+     <ol className="space-y-3 border-l border-zinc-700 pl-3">
+       {items.map(match => <li key={match.url} className="space-y-1">
+-        <p className="text-zinc-200"><time dateTime={match.observedAt}>{match.observedAt.slice(0, 10)}</time> · {match.kind === "exact" ? "Exact file" : "Possible visual match"}</p>
++        <p className="text-zinc-200"><time dateTime={match.observedAt}>{match.observedAt.slice(0, 10)}</time> · {match.kind === "exact" ? "Exact file" : match.method === "region" ? "Possible shared image region" : "Possible visual match"}</p>
+         <SourceLink match={match} />
+         {match.caption && <blockquote className="break-words text-zinc-400">{match.caption}</blockquote>}
+         {match.previewId && <button type="button" aria-expanded={selected?.url === match.url} onClick={() => {
+diff --git a/lib/vision/detect.ts b/lib/vision/detect.ts
+index 03331d2..c9b9254 100644
+--- a/lib/vision/detect.ts
++++ b/lib/vision/detect.ts
+@@ -78,7 +78,7 @@ export function buildDetection(verification: Verification, metadataHint: boolean
+ 
+ /** Validate the actual image bytes, then check original provenance and public copies independently. */
+ export async function detectImage(bytes: Uint8Array): Promise<Detection> {
+-  const query = await fingerprint(bytes);
++  const query = await fingerprint(bytes, process.env.AZ_IMAGE_CROP_MATCH === "1" && !!process.env.AZ_IMAGE_INDEX_FILE);
+   const [credential, publicIndex, metadataHint] = await Promise.all([
+     verifyCredentials(bytes, query.mime),
+     lookupMatches(query),
+diff --git a/lib/vision/fingerprint.ts b/lib/vision/fingerprint.ts
+index be5886a..57f8f43 100644
+--- a/lib/vision/fingerprint.ts
++++ b/lib/vision/fingerprint.ts
+@@ -3,7 +3,7 @@ import sharp from "sharp";
+ 
+ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+ 
+-export async function fingerprint(bytes: Uint8Array) {
++export async function fingerprint(bytes: Uint8Array, includeLocal = false) {
+   if (!bytes.length) throw new Error("EMPTY_FILE");
+   if (bytes.length > MAX_IMAGE_BYTES) throw new Error("FILE_TOO_LARGE");
+   try {
+@@ -13,7 +13,7 @@ export async function fingerprint(bytes: Uint8Array) {
+     if (format !== "jpeg" && format !== "png" && format !== "webp") throw new Error("UNSUPPORTED_FORMAT");
+     if (!width || !height || width * height > 24_000_000) throw new Error("INVALID_IMAGE");
+     const ratio = orientation && orientation >= 5 ? height / width : width / height;
+-    const pixels = await image.autoOrient().flatten({ background: "#fff" })
++    const pixels = await image.clone().autoOrient().flatten({ background: "#fff" })
+       .resize(9, 8, { fit: "fill" }).greyscale().raw().toBuffer();
+     let hash = 0n;
+     let edges = 0;
+@@ -24,7 +24,10 @@ export async function fingerprint(bytes: Uint8Array) {
+         if (Math.abs(pixels[i] - pixels[i + 1]) >= 8) edges++;
+       }
+     }
++    const local = includeLocal ? await image.clone().autoOrient().flatten({ background: "#fff" })
++      .resize(256, 256, { fit: "inside" }).greyscale().raw().toBuffer({ resolveWithObject: true }) : undefined;
+     return {
++      featuresV1: local && localFeatures(local.data, local.info.width, local.info.height),
+       ratio,
+       mime: `image/${format}`,
+       sha256: createHash("sha256").update(bytes).digest("hex"),
+@@ -43,3 +46,88 @@ export function distance(a: string, b: string) {
+   while (bits) { bits &= bits - 1n; count++; }
+   return count;
+ }
++
++// A compact signature of textured points at three scales. The bytes are versioned
++// separately from the whole-image fingerprint so older snapshots still load.
++export const FEATURE_BYTES = 11;
++export const MAX_FEATURES = 96;
++export const MAX_INDEX_BYTES = 32_000_000;
++const RADII = [8, 11, 16] as const;
++
++function comparisonPairs() {
++  let state = 148153;
++  const coordinate = () => {
++    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
++    return (state >>> 24) % 13 - 6;
++  };
++  const pairs: number[][] = [];
++  while (pairs.length < 64) {
++    const pair = [coordinate(), coordinate(), coordinate(), coordinate()];
++    if (Math.hypot(pair[0] - pair[2], pair[1] - pair[3]) >= 4) pairs.push(pair);
++  }
++  return pairs;
++}
++
++const PAIRS = comparisonPairs();
++
++export function localFeatures(pixels: Buffer, width: number, height: number): string | undefined {
++  if (Math.min(width, height) < 36) return;
++  const output = Buffer.alloc(MAX_FEATURES * FEATURE_BYTES);
++  let count = 0;
++  for (const [scale, radius] of RADII.entries()) {
++    const grid: { x: number; y: number; score: number }[][] = Array.from({ length: 16 }, () => []);
++    for (let y = radius + 1; y < height - radius - 1; y += 2) {
++      for (let x = radius + 1; x < width - radius - 1; x += 2) {
++        let xx = 0, yy = 0, xy = 0;
++        const stride = scale + 1;
++        for (let dy = -stride; dy <= stride; dy += stride) {
++          for (let dx = -stride; dx <= stride; dx += stride) {
++            const at = (y + dy) * width + x + dx;
++            const gx = pixels[at + 1] - pixels[at - 1];
++            const gy = pixels[at + width] - pixels[at - width];
++            xx += gx * gx; yy += gy * gy; xy += gx * gy;
++          }
++        }
++        const score = (xx * yy - xy * xy) / (xx + yy + 1);
++        if (score >= 230) grid[Math.floor(y * 4 / height) * 4 + Math.floor(x * 4 / width)].push({ x, y, score });
++      }
++    }
++    for (const cell of grid) {
++      cell.sort((a, b) => b.score - a.score);
++      const accepted: typeof cell = [];
++      for (const point of cell) {
++        const { x, y } = point;
++        if (accepted.some(p => Math.hypot(p.x - x, p.y - y) < radius)) continue;
++        const offset = count * FEATURE_BYTES;
++        let ones = 0, informative = 0;
++        output.fill(0, offset, offset + FEATURE_BYTES);
++        const stride = radius / 6;
++        const sample = (dx: number, dy: number) => {
++          const at = (y + Math.round(dy * stride)) * width + x + Math.round(dx * stride);
++          return pixels[at] * 2 + pixels[at - 1] + pixels[at + 1] + pixels[at - width] + pixels[at + width];
++        };
++        for (const [i, [ax, ay, bx, by]] of PAIRS.entries()) {
++          const delta = sample(ax, ay) - sample(bx, by);
++          if (delta > 0) { output[offset + 3 + (i >>> 3)] |= 1 << (i & 7); ones++; }
++          if (Math.abs(delta) >= 60) informative++;
++        }
++        if (informative < 24 || ones < 12 || ones > 52) continue;
++        accepted.push(point);
++        output[offset] = x;
++        output[offset + 1] = y;
++        output[offset + 2] = scale;
++        count++;
++        if (accepted.length === 2) break;
++      }
++    }
++  }
++  if (count >= 6) return output.subarray(0, count * FEATURE_BYTES).toString("base64");
++}
++
++export function isLocalFeatures(value: unknown): value is string {
++  if (typeof value !== "string" || value.length > MAX_FEATURES * 16 || !/^[A-Za-z0-9+/]+=*$/.test(value)) return false;
++  const bytes = Buffer.from(value, "base64");
++  if (bytes.length < 6 * FEATURE_BYTES || bytes.length % FEATURE_BYTES || bytes.length > MAX_FEATURES * FEATURE_BYTES) return false;
++  for (let i = 2; i < bytes.length; i += FEATURE_BYTES) if (bytes[i] >= RADII.length) return false;
++  return bytes.toString("base64") === value;
++}
+diff --git a/lib/vision/local-index.ts b/lib/vision/local-index.ts
+new file mode 100644
+index 0000000..aa29ca6
+--- /dev/null
++++ b/lib/vision/local-index.ts
+@@ -0,0 +1,101 @@
++import { FEATURE_BYTES } from "./fingerprint";
++
++type Hit = { qx: number; qy: number; sx: number; sy: number; error: number };
++const BANDS = 4;
++const BUCKETS = 65536;
++const MAX_BUCKET_HITS = 192;
++const MAX_DESCRIPTOR_ERRORS = 12;
++const MAX_HITS_PER_SOURCE = 48;
++const MAX_VERIFIED_CANDIDATES = 128;
++const POPCOUNT = Uint8Array.from({ length: 256 }, (_, i) => i.toString(2).replace(/0/g, "").length);
++
++function verifiedCount(hits: Hit[]) {
++  let best = 0;
++  hits.sort((a, b) => a.error - b.error);
++  const anchors = hits.slice(0, 24);
++  for (const [aIndex, a] of anchors.entries()) {
++    for (const b of anchors.slice(aIndex + 1)) {
++      const qx = b.qx - a.qx, qy = b.qy - a.qy;
++      const sx = b.sx - a.sx, sy = b.sy - a.sy;
++      const length = qx * qx + qy * qy;
++      if (length < 24 * 24 || sx * sx + sy * sy < 24 * 24) continue;
++      const scale = (qx * sx + qy * sy) / length;
++      if (scale < 0.35 || scale > 2.85 || Math.hypot(sx - scale * qx, sy - scale * qy) > 5) continue;
++      const dx = a.sx - scale * a.qx;
++      const dy = a.sy - scale * a.qy;
++      const accepted: Hit[] = [];
++      for (const h of hits) {
++        if (Math.hypot(h.sx - (scale * h.qx + dx), h.sy - (scale * h.qy + dy)) > 5) continue;
++        if (accepted.some(p => Math.hypot(h.qx - p.qx, h.qy - p.qy) < 8 || Math.hypot(h.sx - p.sx, h.sy - p.sy) < 8)) continue;
++        accepted.push(h);
++      }
++      if (accepted.length > best && accepted.length >= 5 &&
++          Math.max(...accepted.map(p => p.qx)) - Math.min(...accepted.map(p => p.qx)) >= 20 &&
++          Math.max(...accepted.map(p => p.qy)) - Math.min(...accepted.map(p => p.qy)) >= 20) best = accepted.length;
++    }
++  }
++  return best;
++}
++
++export class LocalIndex {
++  private readonly data: Buffer;
++  private readonly source: Uint16Array;
++  private readonly links: Int32Array[];
++  private readonly heads: Int32Array[];
++  private readonly sizes: Uint32Array[];
++
++  constructor(entries: readonly { featuresV1?: string }[]) {
++    const signatures = entries.map(entry => Buffer.from(entry.featuresV1 ?? "", "base64"));
++    this.data = Buffer.concat(signatures);
++    const count = this.data.length / FEATURE_BYTES;
++    this.source = new Uint16Array(count);
++    this.links = Array.from({ length: BANDS }, () => new Int32Array(count));
++    this.heads = Array.from({ length: BANDS }, () => new Int32Array(BUCKETS));
++    this.sizes = Array.from({ length: BANDS }, () => new Uint32Array(BUCKETS));
++    let id = 0;
++    for (const [source, signature] of signatures.entries()) {
++      for (let p = 0; p < signature.length; p += FEATURE_BYTES, id++) {
++        this.source[id] = source;
++        for (let band = 0; band < BANDS; band++) {
++          const key = signature.readUInt16LE(p + 3 + band * 2);
++          this.links[band][id] = this.heads[band][key];
++          this.heads[band][key] = id + 1;
++          this.sizes[band][key]++;
++        }
++      }
++    }
++  }
++
++  find(signature: string): Map<number, number> {
++    const query = Buffer.from(signature, "base64");
++    const candidates = new Map<number, Hit[]>();
++    for (let q = 0; q < query.length; q += FEATURE_BYTES) {
++      const visited = new Set<number>();
++      for (let band = 0; band < BANDS; band++) {
++        const key = query.readUInt16LE(q + 3 + band * 2);
++        if (this.sizes[band][key] > MAX_BUCKET_HITS) continue;
++        for (let id = this.heads[band][key] - 1; id >= 0; id = this.links[band][id] - 1) {
++          if (visited.has(id)) continue;
++          visited.add(id);
++          const offset = id * FEATURE_BYTES;
++          let error = 0;
++          for (let k = 3; k < FEATURE_BYTES; k++) error += POPCOUNT[query[q + k] ^ this.data[offset + k]];
++          if (error > MAX_DESCRIPTOR_ERRORS) continue;
++          const source = this.source[id];
++          const hits = candidates.get(source) ?? [];
++          if (hits.length >= MAX_HITS_PER_SOURCE) continue;
++          hits.push({ qx: query[q], qy: query[q + 1], sx: this.data[offset], sy: this.data[offset + 1], error });
++          candidates.set(source, hits);
++        }
++      }
++    }
++    const verified = new Map<number, number>();
++    const shortlist = [...candidates].filter(([, hits]) => hits.length >= 5)
++      .sort((a, b) => b[1].length - a[1].length).slice(0, MAX_VERIFIED_CANDIDATES);
++    for (const [source, hits] of shortlist) {
++      const count = verifiedCount(hits);
++      if (count >= 5) verified.set(source, count);
++    }
++    return verified;
++  }
++}
+diff --git a/lib/vision/matches.ts b/lib/vision/matches.ts
+index b47de18..ef2f6b2 100644
+--- a/lib/vision/matches.ts
++++ b/lib/vision/matches.ts
+@@ -1,16 +1,18 @@
+ import "server-only";
+ import { open, stat } from "node:fs/promises";
+-import { distance, type fingerprint } from "./fingerprint";
++import { LocalIndex } from "./local-index";
++import { distance, isLocalFeatures, MAX_INDEX_BYTES, type fingerprint } from "./fingerprint";
+ 
+-export type Match = { url: string; observedAt: string; kind: "exact" | "possible"; provider?: string; caption?: string; publisher?: string; previewId?: string };
+-export type IndexEntry = { url: string; observedAt: string; sha256: string; dhash: string | null; provider?: string; ratio?: number; caption?: string; publisher?: string; comparisonAllowed?: boolean };
++export type Match = { url: string; observedAt: string; kind: "exact" | "possible"; provider?: string; caption?: string; publisher?: string; previewId?: string; method?: "region" };
++export type IndexEntry = { url: string; observedAt: string; sha256: string; dhash: string | null; provider?: string; ratio?: number; caption?: string; publisher?: string; comparisonAllowed?: boolean; featuresV1?: string };
+ type Fingerprint = Awaited<ReturnType<typeof fingerprint>>;
+ 
+ function isEntry(value: unknown): value is IndexEntry {
+   if (!value || typeof value !== "object") return false;
+-  const { url, observedAt, sha256, dhash, provider, ratio, caption, publisher, comparisonAllowed } = value as Partial<IndexEntry>;
++  const { url, observedAt, sha256, dhash, provider, ratio, caption, publisher, comparisonAllowed, featuresV1 } = value as Partial<IndexEntry>;
+   if (typeof url !== "string" || url.length > 2048 || typeof observedAt !== "string" ||
+     !Number.isFinite(Date.parse(observedAt)) ||
++    featuresV1 !== undefined && !isLocalFeatures(featuresV1) ||
+     caption !== undefined && (typeof caption !== "string" || caption.length > 1000) ||
+     publisher !== undefined && (typeof publisher !== "string" || publisher.length > 160) ||
+     comparisonAllowed !== undefined && typeof comparisonAllowed !== "boolean" ||
+@@ -23,12 +25,15 @@ function isEntry(value: unknown): value is IndexEntry {
+   } catch { return false; }
+ }
+ 
+-export function findMatches(query: Fingerprint, entries: IndexEntry[]): Match[] {
+-  const ranked = entries.flatMap<Match & { score: number }>(({ url, observedAt, sha256, dhash, provider, ratio, caption, publisher, comparisonAllowed }) => {
++export function findMatches(query: Fingerprint, entries: IndexEntry[], local?: LocalIndex): Match[] {
++  const regions = local && query.featuresV1 ? local.find(query.featuresV1) : undefined;
++  const ranked = entries.flatMap<Match & { score: number }>(({ url, observedAt, sha256, dhash, provider, ratio, caption, publisher, comparisonAllowed }, id) => {
+     const source = { url, observedAt, provider, caption, publisher, previewId: comparisonAllowed ? sha256 : undefined };
+     if (query.sha256 === sha256) return [{ ...source, kind: "exact" as const, score: -1 }];
+-    if (ratio && Math.abs(Math.log(query.ratio / ratio)) > 0.08) return [];
+-    const score = query.dhash && dhash ? distance(query.dhash, dhash) : 65;
++    const compatible = !ratio || Math.abs(Math.log(query.ratio / ratio)) <= 0.08;
++    const score = compatible && query.dhash && dhash ? distance(query.dhash, dhash) : 65;
++    const points = regions?.get(id);
++    if (points) return [{ ...source, kind: "possible" as const, method: "region" as const, score: 1 / points }];
+     return score <= 8 ? [{ ...source, kind: "possible" as const, score }] : [];
+   });
+   ranked.sort((a, b) => a.score - b.score || Date.parse(a.observedAt) - Date.parse(b.observedAt));
+@@ -40,14 +45,14 @@ export function findMatches(query: Fingerprint, entries: IndexEntry[]): Match[]
+   return [...unique.values()];
+ }
+ 
+-let index: { key: string; entries: Promise<IndexEntry[]> } | undefined;
++let index: { key: string; entries: Promise<{ entries: IndexEntry[]; local?: LocalIndex }> } | undefined;
+ 
+-async function loadIndex(path: string): Promise<IndexEntry[]> {
++async function loadIndex(path: string) {
+   const file = await open(path, "r");
+   try {
+     const stat = await file.stat();
+     const { size } = stat;
+-    if (!stat.isFile() || size > 5_000_000) throw new Error("Invalid image index file");
++    if (!stat.isFile() || size > MAX_INDEX_BYTES) throw new Error("Invalid image index file");
+     const bytes = Buffer.alloc(size + 1);
+     let offset = 0;
+     while (offset < bytes.length) {
+@@ -58,13 +63,13 @@ async function loadIndex(path: string): Promise<IndexEntry[]> {
+     if (offset !== size) throw new Error("Image index changed during read");
+     const entries: unknown = JSON.parse(bytes.subarray(0, size).toString("utf8"));
+     if (!Array.isArray(entries) || entries.length > 10_000 || !entries.every(isEntry)) throw new Error("Invalid image index entries");
+-    return entries;
++    return { entries, local: process.env.AZ_IMAGE_CROP_MATCH === "1" && entries.some(entry => entry.featuresV1) ? new LocalIndex(entries) : undefined };
+   } finally { await file.close(); }
+ }
+ 
+-async function currentEntries(path: string): Promise<IndexEntry[]> {
++async function currentEntries(path: string) {
+   const info = await stat(path);
+-  const key = JSON.stringify([path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]);
++  const key = JSON.stringify([path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs, process.env.AZ_IMAGE_CROP_MATCH === "1"]);
+   if (index?.key !== key) {
+     const pending = loadIndex(path).catch(error => {
+       if (index?.key === key) index = undefined;
+@@ -81,7 +86,7 @@ export async function comparisonIsAllowed(source: string, matches: Match[]): Pro
+   const pages = new Set(matches.filter(match => match.previewId === source).map(match => match.url));
+   if (!pages.size) return false;
+   try {
+-    return (await currentEntries(path)).some(entry =>
++    return (await currentEntries(path)).entries.some(entry =>
+       entry.comparisonAllowed === true && entry.sha256 === source && pages.has(entry.url));
+   } catch { return false; }
+ }
+@@ -90,7 +95,7 @@ export async function lookupMatches(query: Fingerprint) {
+   const path = process.env.AZ_IMAGE_INDEX_FILE;
+   if (!path) return { status: "not_configured" as const, matches: [] };
+   try {
+-    const entries = await currentEntries(path);
+-    return { status: "checked" as const, matches: findMatches(query, entries), indexedImages: entries.length };
++    const { entries, local } = await currentEntries(path);
++    return { status: "checked" as const, matches: findMatches(query, entries, local), indexedImages: entries.length };
+   } catch { return { status: "unavailable" as const, matches: [] }; }
+ }
+diff --git a/mobile/src/components/ai-detection-card.tsx b/mobile/src/components/ai-detection-card.tsx
+index 585a535..9898e09 100644
+--- a/mobile/src/components/ai-detection-card.tsx
++++ b/mobile/src/components/ai-detection-card.tsx
+@@ -14,7 +14,7 @@ export type AiDetectionResult = {
+   verification?: {
+     publicIndex: {
+       status: "checked" | "not_configured" | "unavailable";
+-      matches: { url: string; observedAt: string; kind: "exact" | "possible"; provider?: string }[];
++      matches: { url: string; observedAt: string; kind: "exact" | "possible"; provider?: string; method?: "region" }[];
+       indexedImages?: number;
+     };
+   } | null;
+@@ -66,7 +66,7 @@ export function AiDetectionCard({ result, onDelete }: { result: AiDetectionResul
+               : index.status === "unavailable" ? "The A-Zee index could not be checked." : "Public matching is not configured."}</Text>
+             {index.matches.map(match => (
+               <View key={match.url}>
+-                <Text style={{ color: C.ink }}>{match.kind === "exact" ? "Exact file" : "Possible visual match"} · Observed {match.observedAt.slice(0, 10)}{match.provider ? ` · ${match.provider}` : ""}</Text>
++                <Text style={{ color: C.ink }}>{match.kind === "exact" ? "Exact file" : match.method === "region" ? "Possible shared image region" : "Possible visual match"} · Observed {match.observedAt.slice(0, 10)}{match.provider ? ` · ${match.provider}` : ""}</Text>
+                 <Text selectable style={{ color: C.muted }}>{match.url}</Text>
+               </View>
+             ))}
+diff --git a/scripts/index-public-images.mjs b/scripts/index-public-images.mjs
+index c644b84..7202393 100644
+--- a/scripts/index-public-images.mjs
++++ b/scripts/index-public-images.mjs
+@@ -4,7 +4,7 @@ import sharp from "sharp";
+ import { randomUUID } from "node:crypto";
+ import { commonsSources, commonsImageHosts } from "./image-sources/commons.mjs";
+ import { fetchPublic, publicUrl } from "./image-sources/fetch-public.mjs";
+-import { fingerprint, MAX_IMAGE_BYTES } from "../lib/vision/fingerprint.ts";
++import { fingerprint, MAX_IMAGE_BYTES, MAX_INDEX_BYTES } from "../lib/vision/fingerprint.ts";
+ 
+ const [manifestFile, outputFile] = process.argv.slice(2);
+ if (!manifestFile || !outputFile) throw new Error("Usage: node --experimental-strip-types scripts/index-public-images.mjs manifest.json index.json");
+@@ -31,7 +31,7 @@ try {
+   const file = await open(outputFile, "r");
+   try {
+     const stat = await file.stat();
+-    if (!stat.isFile() || stat.size > 5_000_000) throw new Error("Invalid previous index");
++    if (!stat.isFile() || stat.size > MAX_INDEX_BYTES) throw new Error("Invalid previous index");
+     const bytes = Buffer.alloc(stat.size + 1);
+     let offset = 0;
+     while (offset < bytes.length) {
+@@ -92,7 +92,7 @@ for (const [i, entry] of manifest.entries()) {
+       hosts: provider === "Wikimedia Commons" ? commonsImageHosts : hosts,
+       maxBytes: MAX_IMAGE_BYTES, userAgent, accept: "image/jpeg,image/png,image/webp",
+     }) : await readLocal(image);
+-    const { sha256, dhash, ratio } = await fingerprint(bytes);
++    const { sha256, dhash, ratio, featuresV1 } = await fingerprint(bytes, process.env.AZ_IMAGE_CROP_MATCH === "1");
+     if (entry.comparisonAllowed) {
+       await mkdir(previewDir, { recursive: true, mode: 0o750 });
+       const target = resolve(previewDir, `${sha256}.jpg`);
+@@ -110,13 +110,13 @@ for (const [i, entry] of manifest.entries()) {
+     const declaredTime = entry.observedAt ? Date.parse(entry.observedAt) : Date.now();
+     const current = results.get(key)?.observedAt;
+     const time = Math.min(Number.isFinite(oldTime) ? oldTime : Infinity, declaredTime, current ? Date.parse(current) : Infinity);
+-    results.set(key, { url, observedAt: new Date(time).toISOString(), sha256, dhash, ratio, provider, caption, publisher, comparisonAllowed: entry.comparisonAllowed });
++    results.set(key, { url, observedAt: new Date(time).toISOString(), sha256, dhash, ratio, featuresV1, provider, caption, publisher, comparisonAllowed: entry.comparisonAllowed });
+   } catch (error) {
+     throw new Error(`Manifest entry ${i + 1}: ${error.message}`, { cause: error });
+   }
+ }
+ const body = JSON.stringify([...results.values()]);
+-if (Buffer.byteLength(body) > 5_000_000) throw new Error("Index exceeds 5 MB");
++if (Buffer.byteLength(body) > MAX_INDEX_BYTES) throw new Error("Index exceeds 32 MB");
+ const temporary = `${outputFile}.${randomUUID()}.tmp`;
+ try {
+   await writeFile(temporary, body, { flag: "wx", mode: 0o600 });
+diff --git a/tests/image-source-ingest.test.mjs b/tests/image-source-ingest.test.mjs
+index 19dd18d..566ea4a 100644
+--- a/tests/image-source-ingest.test.mjs
++++ b/tests/image-source-ingest.test.mjs
+@@ -84,3 +84,19 @@ test("CLI stores evidence metadata and creates previews only with explicit permi
+     assert.equal(info.exif, undefined);
+   } finally { await rm(dir, { recursive: true, force: true }); }
+ });
++
++test("crop-enabled ingestion writes a bounded region signature alongside the legacy hash", async () => {
++  const dir = await mkdtemp(join(tmpdir(), "azee-ingest-region-"));
++  try {
++    const rects = Array.from({ length: 120 }, (_, i) =>
++      `<rect x="${i * 97 % 460}" y="${i * 47 % 310}" width="24" height="22" fill="hsl(${i * 49 % 360},85%,47%)"/>`).join("");
++    await sharp(Buffer.from(`<svg width="480" height="320"><rect width="480" height="320" fill="white"/>${rects}</svg>`)).png().toFile(join(dir, "image.png"));
++    const input = join(dir, "sources.json"), output = join(dir, "index.json");
++    await writeFile(input, JSON.stringify([{ image: "image.png", pageUrl: "https://example.org/crop", observedAt: "2024-01-01" }]));
++    await promisify(execFile)(process.execPath, ["--experimental-strip-types", "scripts/index-public-images.mjs", input, output],
++      { env: { ...process.env, AZ_IMAGE_CROP_MATCH: "1" } });
++    const [entry] = JSON.parse(await readFile(output, "utf8"));
++    assert.match(entry.sha256, /^[0-9a-f]{64}$/);
++    assert.ok(Buffer.from(entry.featuresV1, "base64").length <= 96 * 11);
++  } finally { await rm(dir, { recursive: true, force: true }); }
++});
+diff --git a/tests/vision-crop-benchmark.test.ts b/tests/vision-crop-benchmark.test.ts
+new file mode 100644
+index 0000000..dc43428
+--- /dev/null
++++ b/tests/vision-crop-benchmark.test.ts
+@@ -0,0 +1,119 @@
++import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
++import { dirname, join, resolve } from "node:path";
++import { tmpdir } from "node:os";
++import sharp from "sharp";
++import { describe, expect, it, vi } from "vitest";
++import { fingerprint } from "@/lib/vision/fingerprint";
++import { LocalIndex } from "@/lib/vision/local-index";
++import { findMatches, lookupMatches, type IndexEntry } from "@/lib/vision/matches";
++
++const manifestPath = process.env.AZ_IMAGE_BENCHMARK_MANIFEST;
++
++type Source = { id: string; path: string };
++type Query = { path: string; cohort: string; source: string | null };
++type Corpus = { sources: Source[]; queries: Query[]; generateProfiles?: boolean };
++
++async function createVariants(original: Buffer) {
++  const landscape = await sharp(original).resize(640, 480, { fit: "cover" }).png().toBuffer();
++  const crop = (left: number, top: number, width: number, height: number) =>
++    sharp(landscape).extract({ left, top, width, height });
++  const recompress = (quality: number) => sharp(landscape).resize(370).jpeg({ quality }).toBuffer();
++  const screenshot = async (image: Buffer, width: number, height: number, left: number, top: number) =>
++    sharp({ create: { width, height, channels: 3, background: "#1c222c" } })
++      .composite([{ input: image, left, top }]).png().toBuffer();
++  const marker = Buffer.from('<svg width="640" height="480"><rect x="386" y="383" width="220" height="54" fill="#012" opacity=".65"/><text x="405" y="419" fill="white" font-size="27">PHOTO CREDIT</text></svg>');
++  const watermarked = await sharp(landscape).composite([{ input: marker }]).jpeg({ quality: 65 }).toBuffer();
++  return {
++    "WhatsApp-like JPEG": await recompress(43),
++    "Facebook-like resized crop": await crop(73, 30, 490, 398).resize(435).jpeg({ quality: 59 }).toBuffer(),
++    "TikTok-like portrait frame": await screenshot(await crop(112, 18, 398, 445).resize(340).jpeg({ quality: 47 }).toBuffer(), 360, 625, 10, 98),
++    "Signal-like JPEG": await recompress(73),
++    "Telegram-like JPEG": await recompress(62),
++    "Social-media WebP crop": await crop(108, 87, 420, 322).resize(385).webp({ quality: 62 }).toBuffer(),
++    "Screenshot with UI margins": await screenshot(await sharp(landscape).resize(490).png().toBuffer(), 600, 525, 54, 70),
++    "Watermark overlay": watermarked,
++    "Off-center crop": await crop(115, 62, 395, 307).jpeg({ quality: 64 }).toBuffer(),
++    "Screenshot of a crop": await screenshot(await crop(93, 52, 440, 340).resize(410).png().toBuffer(), 485, 480, 30, 79),
++  };
++}
++
++describe("crop-aware source matching", () => {
++  it("checks geometric consistency and keeps region matches out of the exact tier", async () => {
++    const original = await sharp({ create: { width: 640, height: 480, channels: 3, background: "#334" } })
++      .composite([{ input: Buffer.from('<svg width="640" height="480">' +
++        Array.from({ length: 110 }, (_, i) => `<rect x="${i * 97 % 613}" y="${i * 173 % 452}" width="${12 + i * 11 % 45}" height="${10 + i * 7 % 73}" fill="hsl(${i * 47 % 360},75%,${33 + i % 44}%)"/>`).join("") + '</svg>') }]).png().toBuffer();
++    const fp = await fingerprint(original, true);
++    const entries: IndexEntry[] = [{ ...fp, url: "https://example.org/source", observedAt: "2024-10-02" }];
++    const index = new LocalIndex(entries);
++    const query = await fingerprint((await createVariants(original))["Facebook-like resized crop"], true);
++    expect(findMatches(query, entries)).toEqual([]);
++    expect(findMatches(query, entries, index)).toMatchObject([{ kind: "possible", method: "region" }]);
++    expect(findMatches(fp, entries, index)).toMatchObject([{ kind: "exact" }]);
++    const dir = await mkdtemp(join(tmpdir(), "azee-crop-test-"));
++    try {
++      const path = join(dir, "index.json");
++      await writeFile(path, JSON.stringify(entries));
++      vi.stubEnv("AZ_IMAGE_INDEX_FILE", path);
++      vi.stubEnv("AZ_IMAGE_CROP_MATCH", "0");
++      expect((await lookupMatches(query)).matches).toEqual([]);
++      vi.stubEnv("AZ_IMAGE_CROP_MATCH", "1");
++      expect((await lookupMatches(query)).matches).toMatchObject([{ method: "region" }]);
++      await writeFile(path, JSON.stringify([{ ...entries[0], featuresV1: "malformed" }]));
++      expect((await lookupMatches(query)).status).toBe("unavailable");
++    } finally {
++      vi.unstubAllEnvs();
++      await rm(dir, { recursive: true, force: true });
++    }
++    const moved = Buffer.from(fp.featuresV1!, "base64");
++    for (let offset = 0; offset < moved.length; offset += 11) {
++      moved[offset] = (offset * 53 + offset * offset * 3) % 251;
++      moved[offset + 1] = (offset * 23 + offset * offset * 5) % 251;
++    }
++    expect(new LocalIndex([{ featuresV1: moved.toString("base64") }]).find(fp.featuresV1!).size).toBe(0);
++  });
++
++  it.skipIf(!manifestPath)("benchmarks labeled positive and negative samples", { timeout: 120_000 }, async () => {
++    const manifest = resolve(manifestPath!);
++    const corpus: Corpus = JSON.parse(await readFile(manifest, "utf8"));
++    const { sources, queries, generateProfiles } = corpus;
++    const localPath = (path: string) => resolve(dirname(manifest), path);
++    const entries: IndexEntry[] = [];
++    const profiles: { bytes: Buffer; cohort: string; expected: string }[] = [];
++    const ids = new Map<string, string>();
++    for (const [i, source] of sources.entries()) {
++      if (ids.has(source.id)) throw new Error(`Duplicate source: ${source.id}`);
++      const url = `https://benchmark.invalid/image/${i}`;
++      ids.set(source.id, url);
++      const bytes = await readFile(localPath(source.path));
++      const canonical = generateProfiles ? await sharp(bytes).resize(640, 480, { fit: "cover" }).png().toBuffer() : bytes;
++      entries.push({ ...await fingerprint(canonical, true), url, observedAt: "2024-01-01" });
++      if (generateProfiles) for (const [cohort, bytes] of Object.entries(await createVariants(canonical))) profiles.push({ cohort, bytes, expected: url });
++    }
++    const local = new LocalIndex(entries);
++    const rows = new Map<string, { positive: number; negative: number; baselineHit: number; cropHit: number; baselineFalse: number; cropFalse: number }>();
++    const evaluate = async (bytes: Buffer, cohort: string, expected: string | null) => {
++      const row = rows.get(cohort) ?? { positive: 0, negative: 0, baselineHit: 0, cropHit: 0, baselineFalse: 0, cropFalse: 0 };
++      const fp = await fingerprint(bytes, true);
++      const base = findMatches(fp, entries);
++      const crop = findMatches(fp, entries, local);
++      if (expected) {
++        row.positive++;
++        row.baselineHit += Number(base.some(m => m.url === expected));
++        row.cropHit += Number(crop.some(m => m.url === expected));
++      } else row.negative++;
++      row.baselineFalse += Number(base.some(m => m.url !== expected));
++      row.cropFalse += Number(crop.some(m => m.url !== expected));
++      rows.set(cohort, row);
++    };
++    for (const profile of profiles) await evaluate(profile.bytes, profile.cohort, profile.expected);
++    for (const query of queries) {
++      const expected = query.source === null ? null : ids.get(query.source);
++      if (expected === undefined) throw new Error(`Unknown source: ${query.source}`);
++      await evaluate(await readFile(localPath(query.path)), query.cohort, expected);
++    }
++    const report = { indexSize: entries.length, cohorts: Object.fromEntries(rows) };
++    expect(rows.size).toBeGreaterThan(0);
++    if (process.env.AZ_IMAGE_BENCHMARK_OUTPUT) await writeFile(process.env.AZ_IMAGE_BENCHMARK_OUTPUT, JSON.stringify(report, null, 2) + "\n");
++    console.log(JSON.stringify(report));
++  });
++});
