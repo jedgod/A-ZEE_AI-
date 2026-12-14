@@ -1,5 +1,6 @@
 package expo.modules.azlinqext
 
+import expo.modules.azlinqext.autopilot.Line
 import expo.modules.azlinqext.autopilot.AutopilotMode
 import expo.modules.azlinqext.autopilot.AutopilotPolicy
 import expo.modules.azlinqext.autopilot.AutoSendLimiter
@@ -100,9 +101,9 @@ class AutopilotPolicyTest {
     @Test fun autoRepliesAreRateLimited() {
         AutoSendLimiter.reset()
         assertTrue(AutoSendLimiter.allow("Ama", 1_000))
-        assertFalse("same chat within 5 minutes", AutoSendLimiter.allow("ama", 1_000 + 60_000))
+        assertFalse("same chat within 3 minutes", AutoSendLimiter.allow("ama", 1_000 + 60_000))
         assertTrue("another chat is fine", AutoSendLimiter.allow("Kofi", 2_000))
-        assertTrue("the same chat after 5 minutes", AutoSendLimiter.allow("Ama", 1_000 + AutoSendLimiter.PER_CONVERSATION_MS + 1))
+        assertTrue("the same chat after 3 minutes", AutoSendLimiter.allow("Ama", 1_000 + AutoSendLimiter.PER_CONVERSATION_MS + 1))
         AutoSendLimiter.reset()
         for (i in 1..AutoSendLimiter.MAX_PER_DAY) assertTrue(AutoSendLimiter.allow("chat$i", 10_000L + i))
         assertFalse("daily cap", AutoSendLimiter.allow("one-more", 20_000))
@@ -117,5 +118,12 @@ class AutopilotPolicyTest {
         assertTrue(AutopilotPolicy.worthReading(false, null, true))      // anything with a reply box
         assertFalse(AutopilotPolicy.worthReading(false, "promo", false))
         assertFalse(AutopilotPolicy.worthReading(false, null, false))
+    }
+
+    @Test fun oneReplyCoversTheLastThreeUnansweredMessages() {
+        val them = { t: String -> Line(t, false) }
+        assertEquals("two\nthree\nfour", AutopilotPolicy.unanswered(listOf(them("one"), them("two"), them("three"), them("four"))))
+        assertEquals("after", AutopilotPolicy.unanswered(listOf(them("before"), Line("mine", true), them("after"))))
+        assertEquals("", AutopilotPolicy.unanswered(listOf(them("hello"), Line("mine", true))))
     }
 }

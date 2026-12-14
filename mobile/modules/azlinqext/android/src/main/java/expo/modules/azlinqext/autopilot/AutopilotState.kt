@@ -23,6 +23,13 @@ class AutopilotStore(context: Context) {
     fun readLog(): JSONArray = try { JSONArray(prefs.getString("log", "[]")) } catch (_: Exception) { JSONArray() }
     fun clearLog() { prefs.edit().remove("log").apply() }
 
+    /** Messages already answered automatically, so a restart never answers them twice. Only a number derived from each is kept. */
+    @Synchronized fun wasAnswered(key: String): Boolean = key.hashCode().toString() in prefs.getString("answered", "").orEmpty().split(',')
+    @Synchronized fun markAnswered(key: String) {
+        val kept = prefs.getString("answered", "").orEmpty().split(',').filter { it.isNotEmpty() }.takeLast(199)
+        prefs.edit().putString("answered", (kept + key.hashCode().toString()).joinToString(",")).apply()
+    }
+
     /** When the last check-in was posted, so the next one reports only what is new. */
     var lastDigestMs: Long
         get() = prefs.getLong("lastDigest", 0L)

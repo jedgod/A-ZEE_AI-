@@ -113,6 +113,8 @@ class AzLinqextModule : Module() {
             a.save(saved)
             if (saved.mode == AutopilotMode.OFF) { RecentInbox.clear(); expo.modules.azlinqext.autopilot.Notifier.clearAll(context) }
             Scheduler.apply(context, if (saved.mode == AutopilotMode.OFF || saved.paused) 0 else saved.digestMinutes)
+            val started = saved.mode != old.mode || (old.paused && !saved.paused)
+            if (started && saved.mode != AutopilotMode.OFF && !saved.paused) expo.modules.azlinqext.autopilot.AzNotificationListener.catchUpNow()
             true
         }
 

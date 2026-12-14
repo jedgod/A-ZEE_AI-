@@ -60,7 +60,7 @@ export default function AutopilotScreen() {
     if (mode === ap!.mode) return;
     if (mode === "auto") {
       const agreed = await new Promise<boolean>(resolve => Alert.alert("Send replies without asking you?",
-        "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation every 5 minutes and 30 a day. Everything it sends is listed in the activity log below. Pause or switch it off here at any time.",
+        "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation every 3 minutes and 30 a day. Everything it sends is listed in the activity log below. Pause or switch it off here at any time.",
         [{ text: "Cancel", style: "cancel", onPress: () => resolve(false) }, { text: "Turn on automatic replies", style: "destructive", onPress: () => resolve(true) }], { cancelable: true, onDismiss: () => resolve(false) }));
       if (!agreed) return;
     }
@@ -130,7 +130,7 @@ export default function AutopilotScreen() {
             </Pressable>
           );
         })}
-        <Body muted style={{ marginTop: 6 }}>{ap.mode === "auto" ? "Safe replies are sent without asking. Drafts that fail a safety check still open for review." : "Every draft opens for review. Nothing is sent unless you tap Send, or you choose automatic replies."}</Body>
+        <Body muted style={{ marginTop: 6 }}>{ap.mode === "auto" ? "Safe replies are sent without asking. Drafts that fail a safety check still open for review." : "Every draft opens for review. Nothing is sent unless you tap Send, or you choose automatic replies."} Turning this on or resuming also covers up to 3 unanswered conversations from the last 12 hours that are still in your notifications.</Body>
         {on ? (
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 12 }}>
             <Text style={{ color: ap.paused ? t.danger : t.ink, fontSize: 15, fontWeight: "700", flex: 1 }}>{ap.paused ? "Paused" : ap.mode === "auto" ? "Automatic replies active" : "Drafting active"}</Text>

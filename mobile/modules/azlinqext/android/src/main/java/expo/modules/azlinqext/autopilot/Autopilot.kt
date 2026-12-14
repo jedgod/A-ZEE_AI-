@@ -37,10 +37,10 @@ object AutopilotApps {
 
 /**
  * Limits for automatic replies, so two auto-repliers can't talk to each other forever and nothing is sent in a burst:
- * one automatic reply per conversation every 5 minutes, and at most 30 in any 24 hours. In memory; resets with the app process.
+ * one automatic reply per conversation every 3 minutes, and at most 30 in any 24 hours. In memory; resets with the app process.
  */
 object AutoSendLimiter {
-    const val PER_CONVERSATION_MS = 5 * 60_000L
+    const val PER_CONVERSATION_MS = 3 * 60_000L
     const val MAX_PER_DAY = 30
     private val lastBySender = HashMap<String, Long>()
     private val sent = ArrayDeque<Long>()
@@ -167,34 +167,52 @@ class AzNotificationListener : NotificationListenerService() {
     private val pool = Executors.newSingleThreadExecutor()
     private val seen = LinkedHashSet<String>()
 
-    override fun onListenerConnected() { connected = true; Scheduler.apply(this, AutopilotStore.get(this).load().digestMinutes) }
-    override fun onListenerDisconnected() { connected = false }
+    override fun onListenerConnected() { connected = true; instance = this; Scheduler.apply(this, AutopilotStore.get(this).load().digestMinutes); catchUp() }
+    override fun onListenerDisconnected() { connected = false; instance = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try { handle(sbn) } catch (_: Throwable) { /* a malformed notification must never crash the listener */ }
     }
 
-    private fun handle(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName) return
-        val store = AutopilotStore.get(this)
-        val settings = store.load()
-        if (settings.mode == AutopilotMode.OFF || settings.paused) return
-        val n = sbn.notification
-        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0 || n.category == Notification.CATEGORY_CALL || n.category == Notification.CATEGORY_PROGRESS) return
-        val action = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
-        if (!AutopilotPolicy.worthReading(sbn.packageName in AutopilotApps.packages, n.category, action != null)) return
-        val msg = parse(n.extras) ?: return
-        val now = System.currentTimeMillis()
-        if (msg.timeMs > 0 && now - msg.timeMs > 10 * 60_000L) return                     // an old notification being re-posted
-        val key = "${sbn.key}|${msg.timeMs}|${msg.text.hashCode()}"
-        synchronized(seen) { if (!seen.add(key)) return; if (seen.size > 300) seen.remove(seen.first()) }
-        if (AutopilotPolicy.decide(settings, Incoming(msg.sender, msg.text, msg.isGroup)) is Decision.Ignore) return
-        RecentInbox.add(msg.sender, msg.text, now)
-        val pkg = sbn.packageName
-        pool.execute { try { process(msg, action, pkg) } catch (_: Throwable) { } }
+    /**
+     * Answers what is already waiting: the newest unanswered conversations still in the notification shade. Runs when the listener
+     * connects and when the user switches Autopilot on or resumes it. A conversation the user has read or answered has no notification left.
+     */
+    private fun catchUp() {
+        try {
+            var queued = 0
+            for (sbn in activeNotifications.orEmpty().sortedByDescending { it.postTime }) {
+                if (queued >= AutopilotPolicy.MAX_CATCH_UP) break
+                try { if (handle(sbn, AutopilotPolicy.CATCH_UP_AGE_MS)) queued++ } catch (_: Throwable) { }
+            }
+        } catch (_: Throwable) { /* Android may refuse while the listener is reconnecting */ }
     }
 
-    private fun process(msg: Parsed, action: Notification.Action?, packageName: String) {
+    /** True when the notification was queued for a reply. */
+    private fun handle(sbn: StatusBarNotification, maxAgeMs: Long = AutopilotPolicy.LIVE_AGE_MS): Boolean {
+        if (sbn.packageName == packageName) return false
+        val store = AutopilotStore.get(this)
+        val settings = store.load()
+        if (settings.mode == AutopilotMode.OFF || settings.paused) return false
+        val n = sbn.notification
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0 || n.category == Notification.CATEGORY_CALL || n.category == Notification.CATEGORY_PROGRESS) return false
+        val action = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
+        if (!AutopilotPolicy.worthReading(sbn.packageName in AutopilotApps.packages, n.category, action != null)) return false
+        val msg = parse(n.extras) ?: return false
+        val now = System.currentTimeMillis()
+        val sentAt = if (msg.timeMs > 0) msg.timeMs else sbn.postTime
+        if (now - sentAt > maxAgeMs) return false                                         // too old, or an old notification being re-posted
+        val key = "${sbn.key}|${msg.timeMs}|${msg.text.hashCode()}"
+        if (store.wasAnswered(key)) return false
+        synchronized(seen) { if (!seen.add(key)) return false; if (seen.size > 300) seen.remove(seen.first()) }
+        if (AutopilotPolicy.decide(settings, Incoming(msg.sender, msg.text, msg.isGroup)) is Decision.Ignore) return false
+        RecentInbox.add(msg.sender, msg.text, now)
+        val pkg = sbn.packageName
+        pool.execute { try { process(msg, action, pkg, key) } catch (_: Throwable) { } }
+        return true
+    }
+
+    private fun process(msg: Parsed, action: Notification.Action?, packageName: String, key: String) {
         val store = AutopilotStore.get(this)
         val decision = AutopilotPolicy.decide(store.load(), Incoming(msg.sender, msg.text, msg.isGroup))
         if (decision !is Decision.Draft) { return }
@@ -207,7 +225,7 @@ class AzNotificationListener : NotificationListenerService() {
         val warning = if (AutopilotPolicy.draftAddsNoDetails(msg.text, reply)) "" else "This draft mentions details that were not in their message. Check them before sending."
         val label = AutopilotApps.labels[packageName] ?: appLabel(packageName)
         val canSendNow = decision.auto && current.mode == AutopilotMode.AUTO && action != null && warning.isEmpty() && AutoSendLimiter.allow(msg.sender, System.currentTimeMillis())
-        if (canSendNow && Notifier.autoSend(this, action!!, msg.sender, reply, label)) return
+        if (canSendNow && Notifier.autoSend(this, action!!, msg.sender, reply, label)) { store.markAnswered(key); return }
         store.log("drafted", msg.sender, "Draft ready · $label")
         Notifier.postDraft(this, PendingDraft(Notifier.newId(), action, msg.sender, msg.text, reply, packageName, label, warning))
     }
@@ -220,15 +238,26 @@ class AzNotificationListener : NotificationListenerService() {
     private fun parse(e: Bundle): Parsed? {
         val title = e.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val group = e.getBoolean("android.isGroupConversation", false)
-        val last = e.getParcelableArray("android.messages")?.lastOrNull() as? Bundle
-        val text = (last?.getCharSequence("text") ?: e.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim().orEmpty()
-        val who = last?.getCharSequence("sender")?.toString()?.trim().orEmpty()
-        if (text.isEmpty() || title.isEmpty()) return null
-        if (who.equals("you", true) || who.equals("me", true)) return null                   // the last line is the user's own
-        return Parsed(title, text, last?.getLong("time") ?: 0L, group)
+        val history = e.getParcelableArray("android.messages")?.mapNotNull { it as? Bundle }.orEmpty()
+        val text = if (history.isEmpty()) e.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        else AutopilotPolicy.unanswered(history.map { Line(it.getCharSequence("text")?.toString().orEmpty(), fromUser(it)) })
+        if (text.isEmpty() || title.isEmpty()) return null                                   // empty also when the last line is the user's own
+        return Parsed(title, text, history.lastOrNull()?.getLong("time") ?: 0L, group)
     }
 
-    companion object { @Volatile var connected = false }
+    /** In a chat notification the user's own lines carry no sender at all, or are labelled "You". */
+    private fun fromUser(line: Bundle): Boolean {
+        val who = line.getCharSequence("sender")?.toString()?.trim()
+        if (who == null) return !line.containsKey("sender_person")
+        return who.equals("you", true) || who.equals("me", true)
+    }
+
+    companion object {
+        @Volatile var connected = false
+        @Volatile private var instance: AzNotificationListener? = null
+        /** Called after the user changes Autopilot; does nothing when it is off, paused or not connected. */
+        fun catchUpNow() { instance?.catchUp() }
+    }
 }
 
 /** Handles Dismiss on a draft notification, and the scheduled reminder. */

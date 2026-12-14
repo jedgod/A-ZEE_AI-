@@ -52,6 +52,9 @@ data class AutopilotSettings(
 
 data class Incoming(val sender: String, val text: String, val isGroup: Boolean)
 
+/** One line of a chat notification's history. */
+data class Line(val text: String, val fromUser: Boolean)
+
 sealed class Decision {
     /** Do nothing, and do not send the text anywhere. */
     data class Ignore(val reason: String) : Decision()
@@ -61,6 +64,17 @@ sealed class Decision {
 
 object AutopilotPolicy {
     const val MAX_MESSAGE_CHARS = 1000
+
+    /** How many unanswered messages one reply takes into account. */
+    const val MAX_UNANSWERED = 3
+    /** Catch-up looks at the newest unanswered conversations only, so switching on never sets off a burst. */
+    const val MAX_CATCH_UP = 3
+    const val LIVE_AGE_MS = 10 * 60_000L
+    const val CATCH_UP_AGE_MS = 12 * 3_600_000L
+
+    /** The other person's latest messages since the user last wrote, oldest first. Empty when the user had the last word. */
+    fun unanswered(lines: List<Line>): String =
+        lines.takeLastWhile { !it.fromUser }.map { it.text.trim() }.filter { it.isNotEmpty() }.takeLast(MAX_UNANSWERED).joinToString("\n").takeLast(MAX_MESSAGE_CHARS)
 
     fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
