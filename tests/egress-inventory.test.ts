@@ -20,6 +20,8 @@ const APPROVED: Record<string, { kind: "ai-cloud" | "data" | "non-ai" | "referen
   // Market data / news / media (informational reads; each file is gated on ollamaOnly)
   ...Object.fromEntries(["api.binance.com", "api.bybit.com", "www.okx.com", "api.coingecko.com", "api.frankfurter.dev", "api.twelvedata.com", "data.alpaca.markets", "finnhub.io",
     "query1.finance.yahoo.com", "www.alphavantage.co", "api.api-ninjas.com"].map(h => [h, { kind: "data" as const, note: "market-data price read (lib/finance, ollamaOnly-gated)" }])),
+  ...Object.fromEntries(["api.weatherapi.com", "api.openweathermap.org", "data.api.xweather.com"].map(h => [h, { kind: "data" as const, note: "live weather for a named place (lib/pipeline/live-weather.ts, ollamaOnly-gated)" }])),
+  "www.weatherapi.com": { kind: "reference", note: "link text" }, "openweathermap.org": { kind: "reference", note: "link text" }, "www.xweather.com": { kind: "reference", note: "link text" },
   "news.google.com": { kind: "data", note: "live news headlines (lib/pipeline/live-news.ts, ollamaOnly-gated)" },
   "exp.host": { kind: "non-ai", note: "Expo push for price alerts (monitor worker, paused in private mode)" },
   "queue.fal.run": { kind: "ai-cloud", note: "video provider (lib/video-provider.ts)" }, "api.sightengine.com": { kind: "ai-cloud", note: "AI-image detection (lib/vision/detect.ts)" }, "vision.googleapis.com": { kind: "ai-cloud", note: "public image discovery, consent-gated and ollamaOnly-gated (lib/vision/providers.ts)" },

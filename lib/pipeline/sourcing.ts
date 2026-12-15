@@ -11,7 +11,7 @@ import type { RetrievedSource } from "./context";
 export type Sourcing = { level: 1 | 2 | 3; label: string; detail: string; basis: string[]; cited: number };
 
 const KIND: Record<string, { level: 1 | 2; name: string }> = {
-  page: { level: 1, name: "the linked page" }, market: { level: 1, name: "live market quotes" },
+  page: { level: 1, name: "the linked page" }, market: { level: 1, name: "live market quotes" }, weather: { level: 1, name: "live weather" },
   web: { level: 2, name: "web results" }, doc: { level: 2, name: "your documents" }, mem: { level: 2, name: "your saved memories" },
 };
 

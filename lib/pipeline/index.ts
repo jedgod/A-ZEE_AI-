@@ -63,6 +63,7 @@ import { closeOpenFences, FREE_CODE_INSTRUCTION, FREE_CODE_NOTICE, freeCodeBudge
 import { ProviderError } from "@/lib/chat/provider";
 import type { RequestActor } from "./actor";
 import { liveSources } from "./live-news";
+import { weatherSources } from "./live-weather";
 import { pageSources } from "./page-context";
 import { marketSources } from "./market-context";
 import { sourcingFor, type Sourcing } from "./sourcing";
@@ -83,6 +84,7 @@ const FOLLOW_UPS = ["Finish the answer with exactly this block, after a blank li
 const MARKET_ANSWER = "Live market quotes are in the reference material as [market:1]. Lead with the actual numbers in a compact table (asset, price, change), then 2-3 short sentences of context. State that these are delayed, informational quotes and name their source; note that crypto trades 24/7 and prices differ slightly between exchanges. Quote only the numbers provided; never invent highs, lows, volumes or levels that are not listed. If an asset shows no quote, say so. Do not say you lack market data and do not write the [market:1] marker in the answer; name the data sources in words instead. No buy or sell advice.";
 
 /** The house standard for how an answer is prepared and laid out (chat and research). Skipped for code and structured JSON. */
+const WEATHER_ANSWER = "Live weather is in the reference material as [weather:1]. Answer from those numbers, say which place they are for and name the weather service in words; do not write the [weather:1] marker and do not invent conditions or days that are not listed.";
 const ANSWER_STANDARD = "Answer standard: open with the direct answer in the first sentence. Then organise what follows so it can be scanned: short headed sections, bullets, numbered steps or a table only where they make the answer clearer (comparisons, steps, data), otherwise plain well-paced paragraphs. Be specific and original: add the one insight, concrete example, number or next step a knowledgeable expert would add, and cut filler, restating the question, hedging boilerplate and generic disclaimers. Keep facts, inferences and your own general knowledge distinct, say plainly when you are unsure or something may be out of date, and never invent sources, quotes or figures. Match the user's language, level and length; a simple question gets a short answer.";
 
 export class InputBlockedError extends Error {
@@ -237,9 +239,12 @@ export async function answerChat(
       if (found.sources.length) sources = [...found.sources, ...sources];
       else if (found.note) warnings.push(found.note);
     }
+    // Weather for a named place comes from a weather service, not from headlines.
+    const weather = await span("retrieve", () => weatherSources(latest, fetchImpl));
+    if (weather.length) sources = [...weather, ...sources];
     // Open, time-sensitive questions ("latest news on...") get live headlines, but only when nothing better was found: a linked page or live quotes
     // already answer the question, and the headline lookup would only add waiting time.
-    if (!sources.some(x => /^(web|page|market):/.test(x.sourceId))) {
+    if (!sources.some(x => /^(web|page|market|weather):/.test(x.sourceId))) {
       const live = await span("retrieve", () => liveSources(latest, fetchImpl));
       if (live.length) sources = [...live, ...sources];
     }
@@ -336,6 +341,7 @@ export async function answerChat(
       ...(input.mode !== "code" && !structured ? [ANSWER_STANDARD] : []),
       ...(input.model === "google" ? [GOOGLE_AI_MODE] : []),
       ...(sources.some(x => x.sourceId.startsWith("market:")) ? [MARKET_ANSWER] : []),
+      ...(sources.some(x => x.sourceId.startsWith("weather:")) ? [WEATHER_ANSWER] : []),
       ...(input.model === "google" || sources.length ? [FOLLOW_UPS] : []),
       ...(styleInstruction(input.style) ? [styleInstruction(input.style)!] : []),
       ...(structured ? [`Return ONLY a JSON object matching this JSON Schema, with no other text: ${JSON.stringify(answerJsonSchema)}. Put the full Markdown answer in "answer".`] : []),
