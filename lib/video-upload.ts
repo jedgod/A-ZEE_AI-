@@ -44,7 +44,7 @@ export async function acceptUpload(ownerId: string, file: { name: string; type: 
   if (file.size <= 0) throw new UploadError(422, "EMPTY_FILE");
   if (file.size > MAX_VIDEO_BYTES) throw new UploadError(413, "VIDEO_TOO_LARGE");
   await purgeStale(storage);
-  const open = (await pool.query(`SELECT count(*)::int AS n FROM video_uploads WHERE owner_id = $1 AND deleted_at IS NULL`, [ownerId])).rows[0].n;
+  const open = (await pool.query(`SELECT count(*)::int AS n FROM video_uploads WHERE owner_id = $1 AND kind = 'video' AND deleted_at IS NULL`, [ownerId])).rows[0].n;
   if (open >= MAX_OPEN_UPLOADS) throw new UploadError(429, "TOO_MANY_UPLOADS");
   let stored: { url: string; key: string };
   try { stored = await storage.upload(file); } catch (error) { console.warn("video upload failed:", (error as Error).message.slice(0, 200)); throw new UploadError(502, "UPLOAD_FAILED"); }
@@ -53,9 +53,9 @@ export async function acceptUpload(ownerId: string, file: { name: string; type: 
   return { videoUrl: stored.url, fileName: name };
 }
 
-/** True when this URL is a clip this account uploaded and has not yet been cleaned up. Jobs accept no other source. */
+/** True when this URL is a clip (not a photo) this account uploaded and has not yet been cleaned up. Edit Video accepts no other source. */
 export async function ownsSource(ownerId: string, url: string): Promise<boolean> {
-  return (await pool.query(`SELECT 1 FROM video_uploads WHERE owner_id = $1 AND url = $2 AND deleted_at IS NULL`, [ownerId, url])).rowCount === 1;
+  return (await pool.query(`SELECT 1 FROM video_uploads WHERE owner_id = $1 AND url = $2 AND kind = 'video' AND deleted_at IS NULL`, [ownerId, url])).rowCount === 1;
 }
 
 async function removeRow(key: string, storage: VideoStorage): Promise<void> {
@@ -63,12 +63,12 @@ async function removeRow(key: string, storage: VideoStorage): Promise<void> {
   await pool.query(`UPDATE video_uploads SET deleted_at = now() WHERE file_key = $1`, [key]);
 }
 
-/** Deletes the source clip of a finished Edit Video job. Safe to call any number of times. */
+/** Deletes the source clip or photo of a finished Edit Video or Image to Video job. Safe to call any number of times. */
 export async function releaseSource(jobId: string, storage: VideoStorage = uploadThingStorage): Promise<void> {
   if (!storage.configured()) return;
   const r = await pool.query(
     `SELECT u.file_key FROM media_jobs j JOIN video_uploads u ON u.owner_id = j.owner_id AND u.url = j.input_url
-     WHERE j.id = $1 AND j.kind = 'edit_video' AND j.status <> 'processing' AND u.deleted_at IS NULL`, [jobId]);
+     WHERE j.id = $1 AND j.kind IN ('edit_video', 'image_to_video') AND j.status <> 'processing' AND u.deleted_at IS NULL`, [jobId]);
   for (const row of r.rows) await removeRow(row.file_key, storage);
 }
 

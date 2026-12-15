@@ -1,6 +1,7 @@
 import "server-only";
 import { ollamaOnly } from "@/lib/pipeline/privacy";
 import { ownsSource, releaseSource } from "@/lib/video-upload";
+import { ownsPhoto } from "@/lib/photo-upload";
 import { createJob, failJob, finishJob, getJob, httpsUrl, jobRef, realJobsToday, setProvider, type MediaJob } from "@/lib/video-jobs";
 
 // Where a video job is actually made.
@@ -26,9 +27,15 @@ const model = (kind: MediaJob["kind"]) => {
   const env = process.env;
   const id = (kind === "edit_video"
     ? env.FAL_EDIT_VIDEO_MODEL || env.FAL_VIDEO_EDIT_MODEL || "fal-ai/wan-v2.1/v2v"
-    : env.FAL_CREATE_VIDEO_MODEL || env.FAL_VIDEO_MODEL || "fal-ai/minimax/video-01")?.trim();
+    : kind === "image_to_video"
+      ? env.FAL_IMAGE_VIDEO_MODEL || "fal-ai/minimax/video-01/image-to-video" // not confirmed against Fal's catalogue: set FAL_IMAGE_VIDEO_MODEL to the model you want
+      : env.FAL_CREATE_VIDEO_MODEL || env.FAL_VIDEO_MODEL || "fal-ai/minimax/video-01")?.trim();
   return id && MODEL_ID.test(id) ? id : null;
 };
+// Video models differ in what they accept: some take no length or resolution at all, others want other names or values.
+// The length and resolution a user picks are recorded on the job, but only sent to Fal when FAL_VIDEO_OPTIONS=on, which
+// means "my video model takes `duration` (whole seconds) and `resolution` ("480p" | "720p" | "1080p")". Otherwise the model uses its own.
+const sendsOptions = (kind: MediaJob["kind"]) => kind !== "edit_video" && /^(on|true|1)$/i.test(process.env.FAL_VIDEO_OPTIONS?.trim() || "");
 const dailyLimit = () => Math.max(1, Number(process.env.VIDEO_DAILY_LIMIT) || 5);
 
 /** Which engine would handle a job of this kind right now. */
@@ -56,7 +63,7 @@ async function submitToFal(job: MediaJob, fetchImpl: typeof fetch): Promise<Ref>
   const res = await fetchImpl(`https://queue.fal.run/${id}${hook ? `?fal_webhook=${encodeURIComponent(hook)}` : ""}`, {
     method: "POST",
     headers: { Authorization: `Key ${falKey()}`, "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ prompt: job.prompt, ...(job.kind === "edit_video" && job.inputUrl ? { video_url: job.inputUrl } : {}) }),
+    body: JSON.stringify({ prompt: job.prompt, ...(job.kind === "edit_video" && job.inputUrl ? { video_url: job.inputUrl } : {}), ...(job.kind === "image_to_video" && job.inputUrl ? { image_url: job.inputUrl } : {}), ...(sendsOptions(job.kind) ? { ...(job.durationSeconds ? { duration: job.durationSeconds } : {}), ...(job.resolution ? { resolution: job.resolution } : {}) } : {}) }),
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) throw new Error(`fal ${res.status}`);
@@ -73,13 +80,14 @@ async function submitToFal(job: MediaJob, fetchImpl: typeof fetch): Promise<Ref>
  */
 export async function startJob(ownerId: string, input: Parameters<typeof createJob>[1], fetchImpl: typeof fetch = fetch): Promise<MediaJob> {
   if (input.kind === "edit_video" && !(input.inputUrl && await ownsSource(ownerId, input.inputUrl))) throw new SourceNotFoundError();
+  if (input.kind === "image_to_video" && !(input.inputUrl && await ownsPhoto(ownerId, input.inputUrl))) throw new SourceNotFoundError();
   const provider = chooseProvider(input.kind);
   if (provider === "fal" && await realJobsToday(ownerId) >= dailyLimit()) throw new DailyLimitError();
   const job = await createJob(ownerId, input);
   if (provider === "simulated") return job; // the column default is already "simulated"
   try {
     await setProvider(job.id, "fal", JSON.stringify(await submitToFal(job, fetchImpl)));
-    return { ...job, provider: "fal" };
+    return { ...job, provider: "fal", optionsApplied: sendsOptions(job.kind) };
   } catch (error) {
     console.warn("video provider submit failed:", (error as Error).message.slice(0, 200));
     await failJob(job.id);
@@ -95,7 +103,7 @@ const videoOf = (data: any): string | null => httpsUrl(data?.video?.url) ?? http
  * few seconds are up; a Fal job is checked against Fal's queue. Anything else is returned as it is.
  */
 export async function refreshJob(ownerId: string, job: MediaJob, fetchImpl: typeof fetch = fetch, now = Date.now()): Promise<MediaJob> {
-  if (job.status !== "processing") { if (job.kind === "edit_video") await releaseSource(job.id); return job; } // finished (possibly by webhook): make sure the source clip is gone
+  if (job.status !== "processing") { if (job.kind !== "create_video") await releaseSource(job.id); return job; } // finished (possibly by webhook): make sure the source clip or photo is gone
   const age = now - new Date(job.createdAt).getTime();
   if (job.provider === "simulated") {
     if (age >= SIM_SECONDS * 1000) await finishJob(job.id, { status: "completed", videoUrl: httpsUrl(process.env.VIDEO_SIM_URL) ?? SAMPLE_CLIP });
@@ -119,6 +127,6 @@ export async function refreshJob(ownerId: string, job: MediaJob, fetchImpl: type
     if (age > GIVE_UP_MS) await failJob(job.id); // no result after 30 minutes
   }
   const latest = (await getJob(ownerId, job.id)) ?? job;
-  if (latest.status !== "processing" && latest.kind === "edit_video") await releaseSource(latest.id); // the provider is done with the clip
+  if (latest.status !== "processing" && latest.kind !== "create_video") await releaseSource(latest.id); // the provider is done with the clip or photo
   return latest;
 }

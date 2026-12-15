@@ -5,7 +5,7 @@ import { createJobInput, JobLimitError } from "@/lib/video-jobs";
 export const runtime = "nodejs";
 
 /**
- * POST /api/jobs { kind: "create_video" | "edit_video", prompt, inputUrl? } -> { job } (201).
+ * POST /api/jobs { kind: "create_video" | "edit_video" | "image_to_video", prompt, inputUrl? } (inputUrl: the uploaded clip, or the uploaded photo to animate) -> { job } (201).
  * Creates a job for the signed-in account and starts it: a real Fal.ai request when FAL_KEY is set (and the server
  * is not in ollama-only mode), otherwise a simulated preview. The job says which ("provider").
  */

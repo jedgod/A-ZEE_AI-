@@ -6,18 +6,24 @@ import { pool } from "@/lib/admin/db";
 // Background video jobs (migration 035). The provider (Fal.ai, Runway, ...) is called by whatever creates
 // the job; this module owns the rows and the webhook that finishes them.
 
-export const jobKind = z.enum(["create_video", "edit_video"]);
+export const MAX_VIDEO_SECONDS = 15;
+export const VIDEO_RESOLUTIONS = ["480p", "720p", "1080p"] as const;
+export const jobKind = z.enum(["create_video", "edit_video", "image_to_video"]);
 export const createJobInput = z.object({
   kind: jobKind,
   prompt: z.string().trim().min(1).max(4000),
   inputUrl: z.string().url().max(2048).startsWith("https://").optional(),
+  durationSeconds: z.number().int().min(1).max(MAX_VIDEO_SECONDS).optional(),
+  resolution: z.enum(VIDEO_RESOLUTIONS).optional(),
 }).superRefine((v, ctx) => {
+  if (v.kind === "edit_video" && (v.durationSeconds || v.resolution)) ctx.addIssue({ code: "custom", path: ["durationSeconds"], message: "Edit Video keeps the clip's own length and size" });
   if (v.kind === "edit_video" && !v.inputUrl) ctx.addIssue({ code: "custom", path: ["inputUrl"], message: "Edit Video needs the clip to edit" });
   if (v.kind === "create_video" && v.inputUrl) ctx.addIssue({ code: "custom", path: ["inputUrl"], message: "Create Video takes no source clip" });
+  if (v.kind === "image_to_video" && !v.inputUrl) ctx.addIssue({ code: "custom", path: ["inputUrl"], message: "Image to Video needs the photo to animate" });
 });
-export type MediaJob = { id: string; kind: "create_video" | "edit_video"; status: "processing" | "completed" | "failed"; provider: "simulated" | "fal"; prompt: string; inputUrl: string | null; outputUrl: string | null; createdAt: string };
+export type MediaJob = { id: string; kind: "create_video" | "edit_video" | "image_to_video"; status: "processing" | "completed" | "failed"; provider: "simulated" | "fal"; prompt: string; inputUrl: string | null; outputUrl: string | null; createdAt: string; durationSeconds?: number | null; resolution?: (typeof VIDEO_RESOLUTIONS)[number] | null; optionsApplied?: boolean };
 
-const COLUMNS = `id, kind, status, provider, prompt, input_url AS "inputUrl", output_url AS "outputUrl", created_at AS "createdAt"`;
+const COLUMNS = `id, kind, status, provider, prompt, input_url AS "inputUrl", output_url AS "outputUrl", created_at AS "createdAt", duration_seconds AS "durationSeconds", resolution`;
 export const isJobId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
 /** Jobs one account may have processing at once (a provider call costs money; a stuck job must not pile up). */
@@ -31,7 +37,7 @@ export async function createJob(ownerId: string, input: z.input<typeof createJob
   const v = createJobInput.parse(input);
   const active = await pool.query(`SELECT count(*)::int AS n FROM media_jobs WHERE owner_id = $1 AND status = 'processing' AND created_at > now() - make_interval(mins => $2)`, [ownerId, STALE_MINUTES]);
   if (active.rows[0].n >= MAX_ACTIVE_JOBS) throw new JobLimitError();
-  const r = await pool.query(`INSERT INTO media_jobs (owner_id, kind, prompt, input_url) VALUES ($1, $2, $3, $4) RETURNING ${COLUMNS}`, [ownerId, v.kind, v.prompt, v.inputUrl ?? null]);
+  const r = await pool.query(`INSERT INTO media_jobs (owner_id, kind, prompt, input_url, duration_seconds, resolution) VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLUMNS}`, [ownerId, v.kind, v.prompt, v.inputUrl ?? null, v.durationSeconds ?? null, v.resolution ?? null]);
   return r.rows[0];
 }
 

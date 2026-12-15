@@ -40,11 +40,25 @@ describe("createJob", () => {
   it("inserts for the owner when under the limit", async () => {
     db.query.mockResolvedValueOnce({ rows: [{ n: 0 }], rowCount: 1 }).mockResolvedValueOnce({ rows: [{ id: ID }], rowCount: 1 });
     expect((await createJob("u1", { kind: "create_video", prompt: "  a drone shot " })).id).toBe(ID);
-    expect(db.query.mock.calls[1][1]).toEqual(["u1", "create_video", "a drone shot", null]);
+    expect(db.query.mock.calls[1][1]).toEqual(["u1", "create_video", "a drone shot", null, null, null]);
+  });
+  it("records the length and resolution that were asked for, and rejects values out of range", async () => {
+    db.query.mockResolvedValueOnce({ rows: [{ n: 0 }], rowCount: 1 }).mockResolvedValueOnce({ rows: [{ id: ID }], rowCount: 1 });
+    await createJob("u1", { kind: "create_video", prompt: "a drone shot", durationSeconds: 10, resolution: "1080p" });
+    expect(db.query.mock.calls[1][1]).toEqual(["u1", "create_video", "a drone shot", null, 10, "1080p"]);
+    for (const bad of [{ durationSeconds: 0 }, { durationSeconds: 16 }, { durationSeconds: 5.5 }, { resolution: "4K" }]) await expect(createJob("u1", { kind: "create_video", prompt: "x", ...bad } as never)).rejects.toThrow();
+    await expect(createJob("u1", { kind: "edit_video", prompt: "x", inputUrl: "https://utfs.io/f/c.mp4", resolution: "720p" })).rejects.toThrow(); // an edit keeps the clip's own size
   });
   it("rejects http input URLs and empty prompts", async () => {
     await expect(createJob("u1", { kind: "edit_video", prompt: "x", inputUrl: "http://insecure/v.mp4" })).rejects.toThrow();
     await expect(createJob("u1", { kind: "create_video", prompt: "   " })).rejects.toThrow();
+  });
+  it("Image to Video needs the photo, and only that kind takes one besides Edit Video", async () => {
+    await expect(createJob("u1", { kind: "image_to_video", prompt: "animate it" })).rejects.toThrow();
+    await expect(createJob("u1", { kind: "image_to_video", prompt: "animate it", inputUrl: "http://insecure/p.png" })).rejects.toThrow();
+    db.query.mockResolvedValueOnce({ rows: [{ n: 0 }], rowCount: 1 }).mockResolvedValueOnce({ rows: [{ id: ID, kind: "image_to_video" }], rowCount: 1 });
+    expect((await createJob("u1", { kind: "image_to_video", prompt: "animate it", inputUrl: "https://utfs.io/f/p.png" })).kind).toBe("image_to_video");
+    expect(db.query.mock.calls[1][1]).toEqual(["u1", "image_to_video", "animate it", "https://utfs.io/f/p.png", null, null]);
   });
 });
 

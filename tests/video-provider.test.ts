@@ -7,6 +7,8 @@ const jobs = vi.hoisted(() => ({
 vi.mock("@/lib/video-jobs", () => jobs);
 const uploads = vi.hoisted(() => ({ ownsSource: vi.fn(async () => true), releaseSource: vi.fn(async () => undefined) }));
 vi.mock("@/lib/video-upload", () => uploads);
+const photos = vi.hoisted(() => ({ ownsPhoto: vi.fn(async () => true) }));
+vi.mock("@/lib/photo-upload", () => photos);
 
 import { chooseProvider, DailyLimitError, refreshJob, SIM_SECONDS, SourceNotFoundError, startJob } from "@/lib/video-provider";
 
@@ -17,10 +19,11 @@ const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body)
 const REF = JSON.stringify({ statusUrl: "https://queue.fal.run/fal-ai/minimax/requests/abc/status", responseUrl: "https://queue.fal.run/fal-ai/minimax/requests/abc" });
 
 beforeEach(() => {
-  for (const f of [...Object.values(jobs), ...Object.values(uploads)]) (f as { mockClear?: () => void }).mockClear?.();
+  for (const f of [...Object.values(jobs), ...Object.values(uploads), ...Object.values(photos)]) (f as { mockClear?: () => void }).mockClear?.();
   uploads.ownsSource.mockResolvedValue(true);
+  photos.ownsPhoto.mockResolvedValue(true);
   jobs.realJobsToday.mockResolvedValue(0);
-  for (const k of ["FAL_KEY", "FAL_VIDEO_MODEL", "FAL_VIDEO_EDIT_MODEL", "FAL_EDIT_VIDEO_MODEL", "FAL_CREATE_VIDEO_MODEL", "AZ_PROVIDER_MODE", "VIDEO_DAILY_LIMIT", "VIDEO_WEBHOOK_BASE_URL", "VIDEO_WEBHOOK_SECRET", "VIDEO_SIM_URL"]) delete env[k];
+  for (const k of ["FAL_KEY", "FAL_VIDEO_MODEL", "FAL_VIDEO_EDIT_MODEL", "FAL_EDIT_VIDEO_MODEL", "FAL_CREATE_VIDEO_MODEL", "AZ_PROVIDER_MODE", "VIDEO_DAILY_LIMIT", "VIDEO_WEBHOOK_BASE_URL", "VIDEO_WEBHOOK_SECRET", "VIDEO_SIM_URL", "FAL_IMAGE_VIDEO_MODEL", "FAL_VIDEO_OPTIONS"]) delete env[k];
 });
 
 describe("chooseProvider", () => {
@@ -122,6 +125,78 @@ describe("Edit Video", () => {
     jobs.getJob.mockResolvedValue(job({ status: "completed" }));
     await refreshJob("u1", job({ status: "completed" }) as never);
     expect(uploads.releaseSource).not.toHaveBeenCalled();
+  });
+});
+
+describe("length and resolution", () => {
+  const ask = { kind: "create_video" as const, prompt: "a drone shot", durationSeconds: 10, resolution: "1080p" as const };
+  const accepted = () => reply({ status_url: "https://queue.fal.run/a/requests/1/status", response_url: "https://queue.fal.run/a/requests/1" });
+  const bodyOf = (f: ReturnType<typeof vi.fn>) => JSON.parse(String((f.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+  it("keeps them off the request, and says so, unless the video model is set up to take them", async () => {
+    env.FAL_KEY = "k";
+    jobs.createJob.mockResolvedValueOnce(job({ ...ask }));
+    const f = vi.fn(async () => accepted());
+    const r = await startJob("u1", ask, f as unknown as typeof fetch);
+    expect(bodyOf(f)).toEqual({ prompt: "a drone shot" });
+    expect(r.optionsApplied).toBe(false);
+  });
+  it("sends duration and resolution when FAL_VIDEO_OPTIONS is on", async () => {
+    env.FAL_KEY = "k"; env.FAL_VIDEO_OPTIONS = "on";
+    jobs.createJob.mockResolvedValueOnce(job({ ...ask, durationSeconds: 10, resolution: "1080p" }));
+    const f = vi.fn(async () => accepted());
+    const r = await startJob("u1", ask, f as unknown as typeof fetch);
+    expect(bodyOf(f)).toEqual({ prompt: "a drone shot", duration: 10, resolution: "1080p" });
+    expect(r.optionsApplied).toBe(true);
+  });
+  it("sends only what was chosen, and never to an edit", async () => {
+    env.FAL_KEY = "k"; env.FAL_VIDEO_OPTIONS = "on";
+    jobs.createJob.mockResolvedValueOnce(job({ durationSeconds: 5, resolution: null }));
+    const f = vi.fn(async () => accepted());
+    await startJob("u1", { kind: "create_video", prompt: "a drone shot", durationSeconds: 5 }, f as unknown as typeof fetch);
+    expect(bodyOf(f)).toEqual({ prompt: "a drone shot", duration: 5 });
+    jobs.createJob.mockResolvedValueOnce(job({ kind: "edit_video", prompt: "x", inputUrl: "https://utfs.io/f/c.mp4", durationSeconds: 5 }));
+    const g = vi.fn(async () => accepted());
+    const edited = await startJob("u1", { kind: "edit_video", prompt: "x", inputUrl: "https://utfs.io/f/c.mp4" }, g as unknown as typeof fetch);
+    expect(bodyOf(g)).toEqual({ prompt: "x", video_url: "https://utfs.io/f/c.mp4" });
+    expect(edited.optionsApplied).toBe(false);
+  });
+});
+
+describe("Image to Video", () => {
+  const animate = { kind: "image_to_video" as const, prompt: "make the clouds drift", inputUrl: "https://utfs.io/f/photo.png" };
+  it("refuses a photo the account did not upload, before creating or calling anything", async () => {
+    photos.ownsPhoto.mockResolvedValueOnce(false);
+    const f = vi.fn();
+    await expect(startJob("u1", animate, f as unknown as typeof fetch)).rejects.toBeInstanceOf(SourceNotFoundError);
+    expect(photos.ownsPhoto).toHaveBeenCalledWith("u1", animate.inputUrl);
+    expect(uploads.ownsSource).not.toHaveBeenCalled(); // a clip check never stands in for a photo check
+    expect(jobs.createJob).not.toHaveBeenCalled();
+    expect(f).not.toHaveBeenCalled();
+  });
+  it("sends the photo to the image-to-video model as image_url", async () => {
+    env.FAL_KEY = "k"; env.FAL_IMAGE_VIDEO_MODEL = "fal-ai/animator/i2v";
+    jobs.createJob.mockResolvedValueOnce(job({ kind: "image_to_video", prompt: animate.prompt, inputUrl: animate.inputUrl }));
+    const f = vi.fn(async () => reply({ status_url: "https://queue.fal.run/a/requests/1/status", response_url: "https://queue.fal.run/a/requests/1" }));
+    await startJob("u1", animate, f as unknown as typeof fetch);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://queue.fal.run/fal-ai/animator/i2v");
+    expect(JSON.parse(String(init.body))).toEqual({ prompt: animate.prompt, image_url: animate.inputUrl });
+  });
+  it("uses its own model setting, not the text or edit ones", () => {
+    env.FAL_KEY = "k"; env.FAL_CREATE_VIDEO_MODEL = "fal-ai/text/t2v";
+    env.FAL_IMAGE_VIDEO_MODEL = "not a model id";
+    expect(chooseProvider("image_to_video")).toBe("simulated"); // a malformed id falls back to the preview
+    env.FAL_IMAGE_VIDEO_MODEL = "fal-ai/animator/i2v";
+    expect(chooseProvider("image_to_video")).toBe("fal");
+  });
+  it("deletes the photo when the provider rejects the job and when the job finishes", async () => {
+    env.FAL_KEY = "k";
+    jobs.createJob.mockResolvedValueOnce(job({ kind: "image_to_video" }));
+    await startJob("u1", animate, (async () => reply({}, 500)) as unknown as typeof fetch);
+    expect(uploads.releaseSource).toHaveBeenCalledWith(ID);
+    uploads.releaseSource.mockClear();
+    await refreshJob("u1", job({ provider: "fal", kind: "image_to_video", status: "completed" }) as never);
+    expect(uploads.releaseSource).toHaveBeenCalledWith(ID);
   });
 });
 

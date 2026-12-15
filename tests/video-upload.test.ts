@@ -76,6 +76,7 @@ describe("ownership and cleanup", () => {
     const [sql, params] = db.query.mock.calls[0] as [string, string[]];
     expect(sql).toContain("owner_id = $1");
     expect(sql).toContain("deleted_at IS NULL");
+    expect(sql).toContain("kind = 'video'"); // an uploaded photo is never a valid clip to edit
     expect(params).toEqual(["u2", "https://utfs.io/f/abc.mp4"]);
   });
   it("deletes the source clip of a finished Edit Video job and marks it deleted", async () => {
