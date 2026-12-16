@@ -16,7 +16,8 @@ const MODES: { key: AutopilotMode; title: string; sub: string }[] = [
   { key: "draft", title: "Draft for all conversations", sub: "It drafts a reply for every one-to-one message in any app: chats, SMS/MMS, email and anything else you can reply to from a notification. Group chats are skipped. You approve each one." },
   { key: "auto", title: "Reply automatically (no approval)", sub: "Same conversations, but a reply that passes the safety checks is sent for you straight away. Anything that doesn't pass becomes a draft for you to review." },
 ];
-const INTERVALS = [{ m: 0, label: "Off" }, { m: 15, label: "About 15 min" }, { m: 30, label: "About 30 min" }, { m: 60, label: "About 1 hr" }, { m: 120, label: "About 2 hr" }, { m: 240, label: "About 4 hr" }];
+const INTERVALS = [{ m: 0, label: "Off" }, { m: 1, label: "Every 1 min" }, { m: 5, label: "About 5 min" }, { m: 15, label: "About 15 min" }, { m: 30, label: "About 30 min" }, { m: 60, label: "About 1 hr" }, { m: 120, label: "About 2 hr" }, { m: 240, label: "About 4 hr" }];
+type SettingsDraft = Partial<Pick<Autopilot, "mode" | "defaultKind" | "contacts" | "digestMinutes">>;
 const LABEL: Record<string, string> = { drafted: "Draft ready", handed: "Reply handed to app", sent: "Sent automatically", dismissed: "Dismissed", skipped: "Skipped", error: "Problem" };
 
 /** Autopilot is a draft-and-review assistant: it writes replies and you decide what is sent, from the review screen. */
@@ -38,6 +39,8 @@ export default function AutopilotScreen() {
   const [tone, setTone] = useState<"professional" | "casual">("professional");
   const [notes, setNotes] = useState("");
   const [composed, setComposed] = useState("");
+  const [draft, setDraft] = useState<SettingsDraft>({});
+  const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -55,27 +58,50 @@ export default function AutopilotScreen() {
   const ready = plan?.consent.replyAssist === true && linked;
   const on = ap.mode !== "off";
   const save = async (change: Parameters<typeof setAutopilot>[0]) => { setError(""); try { await setAutopilot(change); await refresh(); } catch (e) { setError((e as Error).message); } };
+  // Settings are edited as a draft and only applied when Save is tapped. Pause/Resume is an action and applies at once.
+  const cur = { ...ap, ...draft };
+  const dirty = (Object.keys(draft) as (keyof SettingsDraft)[]).some(k => JSON.stringify(draft[k]) !== JSON.stringify(ap[k]));
+  const edit = (change: SettingsDraft) => setDraft(d => ({ ...d, ...change }));
+  async function saveDraft() {
+    setSaving(true);
+    try { if (await applyDraft()) setDraft({}); } finally { setSaving(false); }
+  }
+  async function applyDraft(): Promise<boolean> {
+    const change: Parameters<typeof setAutopilot>[0] = { ...draft };
+    if (draft.mode !== undefined && draft.mode !== ap!.mode) {
+      if (!(await confirmMode(draft.mode))) return false;
+      change.paused = false;
+    }
+    await save(change);
+    return true;
+  }
+  const chooseMode = (mode: AutopilotMode) => {
+    if (mode !== "off" && !ready) { setError("First turn on AI replies and connect the keyboard (AZLinqext keyboard screen)."); return; }
+    setError(""); edit({ mode });
+  };
 
-  async function chooseMode(mode: AutopilotMode) {
-    if (mode === ap!.mode) return;
+  async function confirmMode(mode: AutopilotMode): Promise<boolean> {
     if (mode === "auto") {
       const agreed = await new Promise<boolean>(resolve => Alert.alert("Send replies without asking you?",
         "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation a minute and 30 a day. Everything it sends is listed in the activity log below. Pause or switch it off here at any time.",
         [{ text: "Cancel", style: "cancel", onPress: () => resolve(false) }, { text: "Turn on automatic replies", style: "destructive", onPress: () => resolve(true) }], { cancelable: true, onDismiss: () => resolve(false) }));
-      if (!agreed) return;
+      if (!agreed) return false;
     }
-    if (mode !== "off") {
-      if (!ready) { setError("First turn on AI replies and connect the keyboard (AZLinqext keyboard screen)."); return; }
-      if (Platform.OS === "android" && Platform.Version >= 33) await PermissionsAndroid.request("android.permission.POST_NOTIFICATIONS" as never).catch(() => null);
-    }
-    await save({ mode, paused: false });
+    if (mode !== "off" && Platform.OS === "android" && Platform.Version >= 33) await PermissionsAndroid.request("android.permission.POST_NOTIFICATIONS" as never).catch(() => null);
+    return true;
   }
   const addContact = () => {
     const n = name.trim();
     if (!n) return;
-    if (ap.contacts.some(c => c.name.toLowerCase() === n.toLowerCase())) { setName(""); return; }
-    setName(""); void save({ contacts: [...ap.contacts, { name: n, kind: newKind }] });
+    if (cur.contacts.some(c => c.name.toLowerCase() === n.toLowerCase())) { setName(""); return; }
+    setName(""); edit({ contacts: [...cur.contacts, { name: n, kind: newKind }] });
   };
+  const saveBar = (
+    <View style={{ marginTop: 12 }}>
+      <Button title={dirty ? "Save" : "Saved ✓"} variant={dirty ? "primary" : "outline"} onPress={() => void saveDraft()} busy={saving} disabled={!dirty} />
+      {dirty ? <Button title="Discard changes" variant="ghost" onPress={() => setDraft({})} /> : null}
+    </View>
+  );
   async function showPreviews() { setBusy("prev"); setError(""); setSummary(""); try { setPreviews(await getInboxPreview()); } catch (e) { setError((e as Error).message); } finally { setBusy(""); } }
   async function summarize() {
     setBusy("sum"); setError("");
@@ -117,9 +143,9 @@ export default function AutopilotScreen() {
       <Card style={{ marginBottom: 14, opacity: ready ? 1 : 0.5 }}>
         {heading("Autopilot mode")}
         {MODES.map(m => {
-          const sel = ap.mode === m.key;
+          const sel = cur.mode === m.key;
           return (
-            <Pressable key={m.key} accessibilityRole="radio" accessibilityState={{ selected: sel }} onPress={() => void chooseMode(m.key)} style={{ flexDirection: "row", paddingVertical: 8 }}>
+            <Pressable key={m.key} accessibilityRole="radio" accessibilityState={{ selected: sel }} onPress={() => chooseMode(m.key)} style={{ flexDirection: "row", paddingVertical: 8 }}>
               <View style={{ width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: sel ? t.accent : t.line, alignItems: "center", justifyContent: "center", marginRight: 12, marginTop: 1 }}>
                 {sel ? <View style={{ width: 11, height: 11, borderRadius: 6, backgroundColor: t.accent }} /> : null}
               </View>
@@ -130,7 +156,7 @@ export default function AutopilotScreen() {
             </Pressable>
           );
         })}
-        <Body muted style={{ marginTop: 6 }}>{ap.mode === "auto" ? "Safe replies are sent without asking. Drafts that fail a safety check still open for review." : "Every draft opens for review. Nothing is sent unless you tap Send, or you choose automatic replies."} Turning this on or resuming also covers up to 3 unanswered conversations from the last 12 hours that are still in your notifications.</Body>
+        <Body muted style={{ marginTop: 6 }}>{ap.mode === "auto" ? "Safe replies are sent without asking. Drafts that fail a safety check still open for review." : "Every draft opens for review. Nothing is sent unless you tap Send, or you choose automatic replies."} It checks your notifications every 30 seconds, in any messaging or email app, and drafts a reply for every conversation still waiting for one. A message you have read or answered is skipped. Automatic replies only go out for messages under 12 hours old; older ones become drafts.</Body>
         {on ? (
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 12 }}>
             <Text style={{ color: ap.paused ? t.danger : t.ink, fontSize: 15, fontWeight: "700", flex: 1 }}>{ap.paused ? "Paused" : ap.mode === "auto" ? "Automatic replies active" : "Drafting active"}</Text>
@@ -138,6 +164,8 @@ export default function AutopilotScreen() {
           </View>
         ) : null}
         {on && ap.paused ? <Body muted style={{ marginTop: 4 }}>No new drafts or check-in reminders while paused. Writing below still works.</Body> : null}
+        {on && !ap.paused ? <Body muted style={{ marginTop: 4 }}>While on, it re-checks your notifications every 30 seconds.</Body> : null}
+        {saveBar}
       </Card>
 
       {on ? (
@@ -156,19 +184,19 @@ export default function AutopilotScreen() {
         {heading("Conversations and tone")}
         <Body muted style={{ marginBottom: 8 }}>Tone for conversations not on your list:</Body>
         <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
-          {chip("Friendly", ap.defaultKind === "friend", () => void save({ defaultKind: "friend" }))}
-          {chip("Professional", ap.defaultKind === "professional", () => void save({ defaultKind: "professional" }))}
+          {chip("Friendly", cur.defaultKind === "friend", () => edit({ defaultKind: "friend" }))}
+          {chip("Professional", cur.defaultKind === "professional", () => edit({ defaultKind: "professional" }))}
         </View>
         <Body muted style={{ marginVertical: 8 }}>Selected conversations are matched by the chat's name, in any app. Two chats with the same name can't be told apart, so use "all conversations" if that could happen.</Body>
-        {ap.contacts.map(c => (
+        {cur.contacts.map(c => (
           <View key={c.name} style={{ paddingVertical: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center" }}>
               <Text style={{ color: t.ink, fontSize: 15, flex: 1 }}>{c.name}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${c.name}`} onPress={() => void save({ contacts: ap.contacts.filter(x => x.name !== c.name) })} style={{ padding: 8 }}><Text style={{ color: t.danger, fontSize: 16 }}>✕</Text></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${c.name}`} onPress={() => edit({ contacts: cur.contacts.filter(x => x.name !== c.name) })} style={{ padding: 8 }}><Text style={{ color: t.danger, fontSize: 16 }}>✕</Text></Pressable>
             </View>
             <View style={{ flexDirection: "row" }}>
-              {chip("Friendly", c.kind === "friend", () => void save({ contacts: ap.contacts.map(x => x.name === c.name ? { ...x, kind: "friend" } : x) }), `f-${c.name}`)}
-              {chip("Professional", c.kind === "professional", () => void save({ contacts: ap.contacts.map(x => x.name === c.name ? { ...x, kind: "professional" } : x) }), `p-${c.name}`)}
+              {chip("Friendly", c.kind === "friend", () => edit({ contacts: cur.contacts.map(x => x.name === c.name ? { ...x, kind: "friend" } : x) }), `f-${c.name}`)}
+              {chip("Professional", c.kind === "professional", () => edit({ contacts: cur.contacts.map(x => x.name === c.name ? { ...x, kind: "professional" } : x) }), `p-${c.name}`)}
             </View>
           </View>
         ))}
@@ -178,12 +206,14 @@ export default function AutopilotScreen() {
           {chip("Friendly", newKind === "friend", () => setNewKind("friend"), "nf")}{chip("Professional", newKind === "professional", () => setNewKind("professional"), "np")}
           <View style={{ flex: 1 }} /><Button title="Add" variant="outline" onPress={addContact} style={{ minHeight: 40, paddingVertical: 8 }} />
         </View>
+        {saveBar}
       </Card>
 
       <Card style={{ marginBottom: 14 }}>
         {heading("Check-in reminders")}
         <Body muted style={{ marginBottom: 8 }}>A reminder that drafts or messages are waiting. Android may delay it a little to save battery. The lock screen only says "You have drafts to review".</Body>
-        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>{INTERVALS.map(i => chip(i.label, ap.digestMinutes === i.m, () => void save({ digestMinutes: i.m })))}</View>
+        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>{INTERVALS.map(i => chip(i.label, cur.digestMinutes === i.m, () => edit({ digestMinutes: i.m })))}</View>
+        {saveBar}
       </Card>
 
       <Card style={{ marginBottom: 14 }}>

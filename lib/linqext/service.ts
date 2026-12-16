@@ -142,7 +142,7 @@ export async function createReply(request: Request, raw: unknown) {
     const prompt = buildPrompt({ mode: input.mode, tone: input.tone, customTone: input.customTone, variants: input.variants, language: input.language, maxWords }, input.message, context);
     // skipUsage: this request is metered above against the texting allowance, not the chat allowance.
     const { answer } = await answerChat({ mode: "chat", model: "auto", messages: [{ role: "user", content: prompt }] }, actor, fetch, { skipUsage: true });
-    const replies = parseReplies(answer, input.variants, maxWords);
+    const replies = parseReplies(answer, input.variants, maxWords, input.mode === "reply" || input.mode === "compose");
     if (!replies) throw new LinqextError(503, "REPLY_GENERATION_UNAVAILABLE");
     const result = { requestId: input.requestId, mode: input.mode, tier: policy.tier, replies, insertRequiresUserAction: true };
     const completed = await pool.query(`UPDATE linqext_requests SET status = 'completed', response = $3 WHERE user_id = $1 AND request_id = $2 AND attempt_id = $4 AND status = 'running'`, [user.id, input.requestId, JSON.stringify(result), attempt]);

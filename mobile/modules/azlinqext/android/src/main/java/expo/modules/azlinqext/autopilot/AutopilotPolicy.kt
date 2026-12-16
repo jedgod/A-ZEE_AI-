@@ -44,7 +44,7 @@ data class AutopilotSettings(
                 mode = AutopilotMode.of(json.optString("mode")), replyToMessages = json.optBoolean("reply", true),
                 defaultKind = if (json.optString("defaultKind") == "professional") "professional" else "friend",
                 contacts = contacts, paused = json.optBoolean("paused", false),
-                digestMinutes = json.optInt("digestMinutes", 0).let { if (it in listOf(15, 30, 60, 120, 240)) it else 0 },
+                digestMinutes = json.optInt("digestMinutes", 0).let { if (it in listOf(1, 5, 15, 30, 60, 120, 240)) it else 0 },
             )
         }
     }
@@ -70,7 +70,10 @@ object AutopilotPolicy {
     /** Catch-up looks at the newest unanswered conversations only, so switching on never sets off a burst. */
     const val MAX_CATCH_UP = 3
     const val LIVE_AGE_MS = 10 * 60_000L
+    /** A message older than this is never answered automatically; it can still be drafted for review. */
     const val CATCH_UP_AGE_MS = 12 * 3_600_000L
+    /** Unanswered messages still waiting in the notifications are drafted for review up to this age (the user has neither read nor answered them). */
+    const val DRAFT_AGE_MS = 14 * 24 * 3_600_000L
 
     /** The other person's latest messages since the user last wrote, oldest first. Empty when the user had the last word. */
     fun unanswered(lines: List<Line>): String =

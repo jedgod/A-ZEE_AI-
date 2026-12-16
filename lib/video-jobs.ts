@@ -21,7 +21,9 @@ export const createJobInput = z.object({
   if (v.kind === "create_video" && v.inputUrl) ctx.addIssue({ code: "custom", path: ["inputUrl"], message: "Create Video takes no source clip" });
   if (v.kind === "image_to_video" && !v.inputUrl) ctx.addIssue({ code: "custom", path: ["inputUrl"], message: "Image to Video needs the photo to animate" });
 });
-export type MediaJob = { id: string; kind: "create_video" | "edit_video" | "image_to_video"; status: "processing" | "completed" | "failed"; provider: "simulated" | "fal"; prompt: string; inputUrl: string | null; outputUrl: string | null; createdAt: string; durationSeconds?: number | null; resolution?: (typeof VIDEO_RESOLUTIONS)[number] | null; optionsApplied?: boolean };
+/** Why a video could not be started. Only returned with the job that was just created; it is not stored. */
+export type FailureReason = "NO_CREDITS" | "NOT_AUTHORIZED" | "RATE_LIMITED" | "REJECTED";
+export type MediaJob = { id: string; kind: "create_video" | "edit_video" | "image_to_video"; status: "processing" | "completed" | "failed"; provider: "simulated" | "fal" | "heygen"; prompt: string; inputUrl: string | null; outputUrl: string | null; createdAt: string; durationSeconds?: number | null; resolution?: (typeof VIDEO_RESOLUTIONS)[number] | null; optionsApplied?: boolean; failure?: FailureReason };
 
 const COLUMNS = `id, kind, status, provider, prompt, input_url AS "inputUrl", output_url AS "outputUrl", created_at AS "createdAt", duration_seconds AS "durationSeconds", resolution`;
 export const isJobId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
@@ -81,7 +83,7 @@ export async function finishJob(id: string, outcome: Outcome): Promise<"updated"
 }
 
 /** Records which engine handles a job, and (for Fal) the queue URLs used to poll it. Only while it is still processing. */
-export async function setProvider(id: string, provider: "simulated" | "fal", ref: string | null = null): Promise<void> {
+export async function setProvider(id: string, provider: "simulated" | "fal" | "heygen", ref: string | null = null): Promise<void> {
   await pool.query(`UPDATE media_jobs SET provider = $2, provider_ref = $3, updated_at = now() WHERE id = $1 AND status = 'processing'`, [id, provider, ref]);
 }
 
@@ -92,7 +94,7 @@ export async function jobRef(id: string): Promise<string | null> {
 
 /** Real (paid) jobs this account started in the last 24 hours. */
 export async function realJobsToday(ownerId: string): Promise<number> {
-  return (await pool.query(`SELECT count(*)::int AS n FROM media_jobs WHERE owner_id = $1 AND provider = 'fal' AND created_at > now() - interval '24 hours'`, [ownerId])).rows[0].n;
+  return (await pool.query(`SELECT count(*)::int AS n FROM media_jobs WHERE owner_id = $1 AND provider <> 'simulated' AND created_at > now() - interval '24 hours'`, [ownerId])).rows[0].n;
 }
 
 /** Failed jobs and their reason are not stored; a failed job just says so. */

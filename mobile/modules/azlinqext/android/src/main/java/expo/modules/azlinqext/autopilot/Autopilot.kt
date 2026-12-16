@@ -178,9 +178,31 @@ class AzNotificationListener : NotificationListenerService() {
     /** The newest message being answered in each conversation, so an older reply is never sent after a follow-up arrived. */
     private val latest = ConcurrentHashMap<String, String>()
     private val seen = LinkedHashSet<String>()
+    private val attempts = ConcurrentHashMap<String, Int>()
+    private val reported: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
 
-    override fun onListenerConnected() { connected = true; instance = this; Scheduler.apply(this, AutopilotStore.get(this).load().digestMinutes); catchUp() }
-    override fun onListenerDisconnected() { connected = false; instance = null }
+    private var poller: java.util.concurrent.ScheduledFuture<*>? = null
+
+    override fun onListenerConnected() {
+        connected = true; instance = this; Scheduler.apply(this, AutopilotStore.get(this).load().digestMinutes); catchUp()
+        poller?.cancel(false)
+        poller = pool.scheduleWithFixedDelay({ try { poll() } catch (_: Throwable) { } }, POLL_SECONDS, POLL_SECONDS, TimeUnit.SECONDS)
+    }
+    override fun onListenerDisconnected() { connected = false; instance = null; poller?.cancel(false); poller = null }
+
+    /**
+     * Every [POLL_SECONDS] while Autopilot is on (and not paused), re-reads the notifications still in the shade, so a message whose
+     * notification event was missed (listener hiccup, battery saver) is still picked up. Already-seen messages are skipped by [handle].
+     */
+    private fun poll() {
+        val s = AutopilotStore.get(this).load()
+        if (s.mode == AutopilotMode.OFF || s.paused) return
+        var queued = 0
+        for (sbn in activeNotifications.orEmpty().sortedByDescending { it.postTime }) {
+            if (queued >= 10) break
+            try { if (handle(sbn, AutopilotPolicy.DRAFT_AGE_MS)) queued++ } catch (_: Throwable) { }
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try { handle(sbn) } catch (_: Throwable) { /* a malformed notification must never crash the listener */ }
@@ -195,7 +217,7 @@ class AzNotificationListener : NotificationListenerService() {
             var queued = 0
             for (sbn in activeNotifications.orEmpty().sortedByDescending { it.postTime }) {
                 if (queued >= AutopilotPolicy.MAX_CATCH_UP) break
-                try { if (handle(sbn, AutopilotPolicy.CATCH_UP_AGE_MS)) queued++ } catch (_: Throwable) { }
+                try { if (handle(sbn, AutopilotPolicy.DRAFT_AGE_MS)) queued++ } catch (_: Throwable) { }
             }
         } catch (_: Throwable) { /* Android may refuse while the listener is reconnecting */ }
     }
@@ -222,24 +244,44 @@ class AzNotificationListener : NotificationListenerService() {
         val pkg = sbn.packageName
         val chat = sbn.key
         latest[chat] = key
-        pool.execute { try { process(msg, action, pkg, key, chat) } catch (_: Throwable) { } }
+        val stale = now - sentAt > AutopilotPolicy.CATCH_UP_AGE_MS                         // old messages are only ever drafted, never sent automatically
+        pool.execute { try { process(msg, action, pkg, key, chat, stale) } catch (_: Throwable) { } }
         return true
     }
 
-    private fun process(msg: Parsed, action: Notification.Action?, packageName: String, key: String, chat: String) {
+    private fun process(msg: Parsed, action: Notification.Action?, packageName: String, key: String, chat: String, stale: Boolean) {
         val store = AutopilotStore.get(this)
         val decision = AutopilotPolicy.decide(store.load(), Incoming(msg.sender, msg.text, msg.isGroup))
         if (decision !is Decision.Draft) { return }
         val reply = try {
             ApiClient(KeyboardStore.forContext(this)).reply(ReplyRequest(UUID.randomUUID().toString(), msg.text.take(AutopilotPolicy.MAX_MESSAGE_CHARS), decision.tone, 1)).replies.firstOrNull()
-        } catch (e: ApiFailure) { store.log("error", msg.sender, e.message ?: "Could not write a draft"); return } catch (_: Exception) { store.log("error", msg.sender, "Could not write a draft"); return }
+        } catch (e: ApiFailure) { failed(key, msg.sender, e.message ?: "Could not write a draft", retry = e is ApiFailure.Offline || e is ApiFailure.Server, setup = e is ApiFailure.NotLinked || e is ApiFailure.ConsentRequired); return }
+        catch (_: Exception) { failed(key, msg.sender, "Could not write a draft", retry = true); return }
+        attempts.remove(key)
         if (reply.isNullOrBlank()) return
         val current = store.load()                                                           // the user may have paused or switched it off meanwhile
         if (current.mode == AutopilotMode.OFF || current.paused) return
         val warning = if (AutopilotPolicy.draftAddsNoDetails(msg.text, reply)) "" else "This draft mentions details that were not in their message. Check them before sending."
         val label = AutopilotApps.labels[packageName] ?: appLabel(packageName)
         val draft = PendingDraft(Notifier.newId(), action, msg.sender, msg.text, reply, packageName, label, warning)
-        if (decision.auto && current.mode == AutopilotMode.AUTO && action != null && warning.isEmpty()) deliver(draft, key, chat, false) else post(draft)
+        if (decision.auto && !stale && current.mode == AutopilotMode.AUTO && action != null && warning.isEmpty()) deliver(draft, key, chat, false) else post(draft)
+    }
+
+    /**
+     * A reply that could not be written. When A-Zee was unreachable or failed, the message is forgotten as "seen" so the next 30-second
+     * check tries it again (up to [MAX_ATTEMPTS] times); only the last failure is logged, so a short outage does not fill the activity list.
+     */
+    private fun failed(key: String, sender: String, note: String, retry: Boolean, setup: Boolean = false) {
+        if (setup) {                                                                          // the keyboard isn't connected / AI replies are off: say so once, then wait quietly until the user fixes it
+            if (reported.add(key)) AutopilotStore.get(this).log("error", sender, note)
+            synchronized(seen) { seen.remove(key) }
+            if (reported.size > 300) reported.clear()
+            return
+        }
+        val n = if (retry) attempts.merge(key, 1, Int::plus) ?: 1 else MAX_ATTEMPTS
+        if (n < MAX_ATTEMPTS) { synchronized(seen) { seen.remove(key) }; return }
+        attempts.remove(key)
+        AutopilotStore.get(this).log("error", sender, if (retry) "$note (tried $n times)" else note)
     }
 
     /** Sends an automatic reply now, or once the conversation's minute is up. Falls back to a draft when it cannot be sent. */
@@ -286,6 +328,8 @@ class AzNotificationListener : NotificationListenerService() {
     }
 
     companion object {
+        const val POLL_SECONDS = 30L
+        const val MAX_ATTEMPTS = 5
         @Volatile var connected = false
         @Volatile private var instance: AzNotificationListener? = null
         /** Called after the user changes Autopilot; does nothing when it is off, paused or not connected. */

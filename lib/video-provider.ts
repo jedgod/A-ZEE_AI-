@@ -2,19 +2,28 @@ import "server-only";
 import { ollamaOnly } from "@/lib/pipeline/privacy";
 import { ownsSource, releaseSource } from "@/lib/video-upload";
 import { ownsPhoto } from "@/lib/photo-upload";
+import { heygenReady, heygenStatus, submitToHeygen } from "@/lib/video-heygen";
+import type { FailureReason } from "@/lib/video-jobs";
 import { createJob, failJob, finishJob, getJob, httpsUrl, jobRef, realJobsToday, setProvider, type MediaJob } from "@/lib/video-jobs";
 
 // Where a video job is actually made.
 //  - "fal":       a real Fal.ai request (needs FAL_KEY, and the server must not be in AZ_PROVIDER_MODE=ollama-only).
+//  - "heygen":    a HeyGen avatar video from a script (create_video only), voiced by Fish Audio when FISH_API_KEY is set.
 //  - "simulated": a preview with a sample clip, so the whole app flow can be tried without a key or a bill.
 //                 It is labelled as simulated in the job and in the app, and never pretends to be the prompt's video.
 // A Fal job finishes through the webhook when VIDEO_WEBHOOK_BASE_URL (a public https address) is set, and is also
 // checked against Fal's queue whenever the app asks for the job, so it works with no public tunnel at all.
 
-export type Provider = "simulated" | "fal";
+export type Provider = "simulated" | "fal" | "heygen";
 export const SIM_SECONDS = 8;
 const GIVE_UP_MS = 30 * 60 * 1000;
 const SAMPLE_CLIP = "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4";
+
+/** The provider's HTTP status is the last number in the error text ("heygen 402", "fal 429"). */
+const failureOf = (error: Error): FailureReason => {
+  const status = Number(/\b(\d{3})$/.exec(error.message.trim())?.[1]);
+  return status === 402 ? "NO_CREDITS" : status === 401 || status === 403 ? "NOT_AUTHORIZED" : status === 429 ? "RATE_LIMITED" : "REJECTED";
+};
 
 export class DailyLimitError extends Error { constructor() { super("DAILY_VIDEO_LIMIT"); } }
 /** An Edit Video job named a clip the account did not upload (or one already deleted). */
@@ -41,6 +50,7 @@ const dailyLimit = () => Math.max(1, Number(process.env.VIDEO_DAILY_LIMIT) || 5)
 /** Which engine would handle a job of this kind right now. */
 export function chooseProvider(kind: MediaJob["kind"]): Provider {
   if (ollamaOnly()) return "simulated"; // private mode: prompts and videos never go to an outside service
+  if (kind === "create_video" && heygenReady()) return "heygen"; // a script spoken by an avatar, voiced by Fish Audio when it is set up
   if (!falKey() || !model(kind)) return "simulated";
   return "fal";
 }
@@ -82,17 +92,21 @@ export async function startJob(ownerId: string, input: Parameters<typeof createJ
   if (input.kind === "edit_video" && !(input.inputUrl && await ownsSource(ownerId, input.inputUrl))) throw new SourceNotFoundError();
   if (input.kind === "image_to_video" && !(input.inputUrl && await ownsPhoto(ownerId, input.inputUrl))) throw new SourceNotFoundError();
   const provider = chooseProvider(input.kind);
-  if (provider === "fal" && await realJobsToday(ownerId) >= dailyLimit()) throw new DailyLimitError();
+  if (provider !== "simulated" && await realJobsToday(ownerId) >= dailyLimit()) throw new DailyLimitError();
   const job = await createJob(ownerId, input);
   if (provider === "simulated") return job; // the column default is already "simulated"
   try {
+    if (provider === "heygen") {
+      await setProvider(job.id, "heygen", JSON.stringify({ videoId: await submitToHeygen(job.prompt, { resolution: job.resolution }, fetchImpl) }));
+      return { ...job, provider: "heygen" };
+    }
     await setProvider(job.id, "fal", JSON.stringify(await submitToFal(job, fetchImpl)));
     return { ...job, provider: "fal", optionsApplied: sendsOptions(job.kind) };
   } catch (error) {
     console.warn("video provider submit failed:", (error as Error).message.slice(0, 200));
     await failJob(job.id);
     await releaseSource(job.id);
-    return { ...job, provider: "fal", status: "failed" };
+    return { ...job, provider, status: "failed", failure: failureOf(error as Error) };
   }
 }
 
@@ -107,6 +121,14 @@ export async function refreshJob(ownerId: string, job: MediaJob, fetchImpl: type
   const age = now - new Date(job.createdAt).getTime();
   if (job.provider === "simulated") {
     if (age >= SIM_SECONDS * 1000) await finishJob(job.id, { status: "completed", videoUrl: httpsUrl(process.env.VIDEO_SIM_URL) ?? SAMPLE_CLIP });
+  } else if (job.provider === "heygen") {
+    try {
+      const videoId = (JSON.parse((await jobRef(job.id)) ?? "null") as { videoId?: string } | null)?.videoId;
+      const r = videoId ? await heygenStatus(videoId, fetchImpl) : { state: "gone" as const };
+      if (r.state === "completed") await finishJob(job.id, r.url ? { status: "completed", videoUrl: r.url } : { status: "failed", videoUrl: null });
+      else if (r.state === "failed" || r.state === "gone") await failJob(job.id);
+    } catch { /* a network blip is retried on the next poll */ }
+    if (age > GIVE_UP_MS) await failJob(job.id);
   } else if (job.provider === "fal" && falKey()) {
     try {
       const ref = JSON.parse((await jobRef(job.id)) ?? "null") as Ref | null;

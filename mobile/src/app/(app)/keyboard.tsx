@@ -114,6 +114,7 @@ export default function KeyboardSetup() {
         {step(3, status.selected, "Choose it when you type")}
         <Body muted>Pick AZLinqext from the keyboard list. You can switch back with the globe key on the keyboard.</Body>
         <Button title="Choose keyboard" variant="outline" onPress={() => void showKeyboardPicker()} disabled={!consented || !status.enabled} style={{ marginTop: 10 }} />
+        <Button title={dirty ? "Save" : saved ? "Saved ✓" : "Loading…"} variant={dirty ? "primary" : "outline"} onPress={() => void save()} busy={busy} disabled={!dirty || !plan} style={{ marginTop: 10 }} />
       </Card>
 
       <Card style={{ marginBottom: 14 }}>

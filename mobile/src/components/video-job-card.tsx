@@ -3,7 +3,15 @@ import { ActivityIndicator, Linking, Pressable, Text, View } from "react-native"
 import { api } from "@/lib/api";
 import { C } from "@/lib/chat-theme";
 
-export type VideoJob = { id: string; status: "processing" | "completed" | "failed"; provider?: "simulated" | "fal"; prompt: string; outputUrl: string | null; durationSeconds?: number | null; resolution?: string | null; optionsApplied?: boolean };
+export type VideoJob = { id: string; status: "processing" | "completed" | "failed"; provider?: "simulated" | "fal" | "heygen"; prompt: string; outputUrl: string | null; durationSeconds?: number | null; resolution?: string | null; optionsApplied?: boolean; failure?: "NO_CREDITS" | "NOT_AUTHORIZED" | "RATE_LIMITED" | "REJECTED" };
+
+// Why a video failed to start, in plain words. Without a reason (an older job, or one that failed while rendering) the generic line is used.
+const FAILURE_TEXT = {
+  NO_CREDITS: "The video service has no credit left, so it can't make videos right now. Top up the account, then try again.",
+  NOT_AUTHORIZED: "The video service refused the server's key. Check the video key on the server.",
+  RATE_LIMITED: "The video service is busy. Wait a minute and try again.",
+  REJECTED: "The video service couldn't start this video. Try again, or try a different prompt.",
+} as const;
 
 const POLL_MS = 4000;
 const GIVE_UP_MS = 10 * 60 * 1000; // stop polling after 10 minutes; the job is still in the account
@@ -55,7 +63,7 @@ export function VideoJobCard({ job: initial }: { job: VideoJob }) {
         ) : null}
         {simulated && job.status === "completed" ? <Text style={{ color: C.muted, fontSize: 12 }}>Simulated preview: this is a sample clip, not a video made from your prompt. Real videos need a video provider key on the server.</Text> : null}
         {!simulated && job.optionsApplied === false && (job.durationSeconds || job.resolution) ? <Text style={{ color: C.muted, fontSize: 12 }}>This video model sets its own length and size, so your choice may not apply.</Text> : null}
-        {job.status === "failed" ? <Text style={{ color: C.danger, fontSize: 13 }}>Video generation failed. Try a different prompt.</Text> : null}
+        {job.status === "failed" ? <Text style={{ color: C.danger, fontSize: 13 }}>{job.failure ? FAILURE_TEXT[job.failure] : "Video generation failed. Try again, or try a different prompt."}</Text> : null}
       </View>
     </View>
   );
