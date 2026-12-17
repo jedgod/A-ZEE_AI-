@@ -88,7 +88,7 @@ class AzLinqextModule : Module() {
             val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")?.contains(context.packageName) == true
             mapOf(
                 "mode" to s.mode.key, "reply" to s.replyToMessages, "defaultKind" to s.defaultKind, "paused" to s.paused,
-                "digestMinutes" to s.digestMinutes, "notificationAccess" to enabled, "listenerConnected" to expo.modules.azlinqext.autopilot.AzNotificationListener.connected,
+                "digestMinutes" to s.digestMinutes, "neverAuto" to s.neverAuto, "quietStart" to s.quietStart, "quietEnd" to s.quietEnd, "undoSeconds" to s.undoSeconds, "notificationAccess" to enabled, "listenerConnected" to expo.modules.azlinqext.autopilot.AzNotificationListener.connected,
                 "apps" to expo.modules.azlinqext.autopilot.AutopilotApps.labels.values.distinct(),
                 "contacts" to s.contacts.map { mapOf("name" to it.name, "kind" to it.kind) },
             )
@@ -108,6 +108,9 @@ class AzLinqextModule : Module() {
                 defaultKind = if (m["defaultKind"] == "professional") "professional" else if (m["defaultKind"] == "friend") "friend" else old.defaultKind,
                 contacts = contacts, paused = m["paused"] as? Boolean ?: old.paused,
                 digestMinutes = (m["digestMinutes"] as? Number)?.toInt() ?: old.digestMinutes,
+                neverAuto = (m["neverAuto"] as? List<*>)?.mapNotNull { (it as? String)?.trim()?.ifEmpty { null } } ?: old.neverAuto,
+                quietStart = (m["quietStart"] as? Number)?.toInt() ?: old.quietStart, quietEnd = (m["quietEnd"] as? Number)?.toInt() ?: old.quietEnd,
+                undoSeconds = (m["undoSeconds"] as? Number)?.toInt() ?: old.undoSeconds,
             )
             val saved = AutopilotSettings.parse(next.toJson())
             a.save(saved)

@@ -29,7 +29,7 @@ export type AutopilotDraft = { sender: string; app: string; message: string; rep
 export type AutopilotContact = { name: string; kind: "friend" | "professional" };
 export type Autopilot = {
   mode: AutopilotMode; reply: boolean; defaultKind: "friend" | "professional"; paused: boolean;
-  digestMinutes: number; notificationAccess: boolean; listenerConnected: boolean; apps: string[]; contacts: AutopilotContact[];
+  digestMinutes: number; neverAuto: string[]; quietStart: number; quietEnd: number; undoSeconds: number; notificationAccess: boolean; listenerConnected: boolean; apps: string[]; contacts: AutopilotContact[];
 };
 export type AutopilotChange = Omit<Autopilot, "notificationAccess" | "listenerConnected" | "apps">;
 export type AutopilotLogEntry = { t: number; action: "drafted" | "handed" | "sent" | "dismissed" | "skipped" | "error"; sender: string; note: string; reply: string };
@@ -53,7 +53,7 @@ export const linkKeyboard = async (l: KeyboardLink): Promise<void> => {
   if (native) await native.linkKeyboard(l);
 };
 
-const AUTOPILOT_OFF: Autopilot = { mode: "off", reply: true, defaultKind: "friend", paused: false, digestMinutes: 0, notificationAccess: false, listenerConnected: false, apps: [], contacts: [] };
+const AUTOPILOT_OFF: Autopilot = { mode: "off", reply: true, defaultKind: "friend", paused: false, digestMinutes: 0, neverAuto: [], quietStart: -1, quietEnd: -1, undoSeconds: 30, notificationAccess: false, listenerConnected: false, apps: [], contacts: [] };
 export const getAutopilot = async (): Promise<Autopilot> => native ? native.getAutopilot() : AUTOPILOT_OFF;
 export const setAutopilot = async (change: Partial<AutopilotChange>): Promise<void> => { if (native) await native.setAutopilot(change); };
 export const getAutopilotLog = async (): Promise<AutopilotLogEntry[]> => native ? native.getAutopilotLog() : [];

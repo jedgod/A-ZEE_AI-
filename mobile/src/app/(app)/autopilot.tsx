@@ -16,8 +16,10 @@ const MODES: { key: AutopilotMode; title: string; sub: string }[] = [
   { key: "draft", title: "Draft for all conversations", sub: "It drafts a reply for every one-to-one message in any app: chats, SMS/MMS, email and anything else you can reply to from a notification. Group chats are skipped. You approve each one." },
   { key: "auto", title: "Reply automatically (no approval)", sub: "Same conversations, but a reply that passes the safety checks is sent for you straight away. Anything that doesn't pass becomes a draft for you to review." },
 ];
+const QUIET = [{ s: -1, e: -1, label: "Off" }, { s: 1320, e: 420, label: "10 pm to 7 am" }, { s: 1380, e: 360, label: "11 pm to 6 am" }, { s: 1260, e: 480, label: "9 pm to 8 am" }];
+const UNDO = [{ n: 0, label: "Send at once" }, { n: 15, label: "15 seconds" }, { n: 30, label: "30 seconds" }, { n: 60, label: "1 minute" }];
 const INTERVALS = [{ m: 0, label: "Off" }, { m: 1, label: "Every 1 min" }, { m: 5, label: "About 5 min" }, { m: 15, label: "About 15 min" }, { m: 30, label: "About 30 min" }, { m: 60, label: "About 1 hr" }, { m: 120, label: "About 2 hr" }, { m: 240, label: "About 4 hr" }];
-type SettingsDraft = Partial<Pick<Autopilot, "mode" | "defaultKind" | "contacts" | "digestMinutes">>;
+type SettingsDraft = Partial<Pick<Autopilot, "mode" | "defaultKind" | "contacts" | "digestMinutes" | "neverAuto" | "quietStart" | "quietEnd" | "undoSeconds">>;
 const LABEL: Record<string, string> = { drafted: "Draft ready", handed: "Reply handed to app", sent: "Sent automatically", dismissed: "Dismissed", skipped: "Skipped", error: "Problem" };
 
 /** Autopilot is a draft-and-review assistant: it writes replies and you decide what is sent, from the review screen. */
@@ -39,6 +41,7 @@ export default function AutopilotScreen() {
   const [tone, setTone] = useState<"professional" | "casual">("professional");
   const [notes, setNotes] = useState("");
   const [composed, setComposed] = useState("");
+  const [never, setNever] = useState("");
   const [draft, setDraft] = useState<SettingsDraft>({});
   const [saving, setSaving] = useState(false);
 
@@ -83,7 +86,7 @@ export default function AutopilotScreen() {
   async function confirmMode(mode: AutopilotMode): Promise<boolean> {
     if (mode === "auto") {
       const agreed = await new Promise<boolean>(resolve => Alert.alert("Send replies without asking you?",
-        "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation a minute and 30 a day. Everything it sends is listed in the activity log below. Pause or switch it off here at any time.",
+        "AZLinqext will write and send replies to one-to-one messages for you, in any app, without showing them to you first. It never answers group chats, codes, passwords, money or health topics, one-way alerts or short-code senders, never sends a reply that adds details the other person didn't mention, and sends at most one reply per conversation a minute and 30 a day. Each reply waits for your undo time first, and never goes to your never list or during quiet hours. Everything it sends is listed in the activity log below, which stays on this phone for 30 days. Pause or switch it off here at any time.",
         [{ text: "Cancel", style: "cancel", onPress: () => resolve(false) }, { text: "Turn on automatic replies", style: "destructive", onPress: () => resolve(true) }], { cancelable: true, onDismiss: () => resolve(false) }));
       if (!agreed) return false;
     }
@@ -95,6 +98,11 @@ export default function AutopilotScreen() {
     if (!n) return;
     if (cur.contacts.some(c => c.name.toLowerCase() === n.toLowerCase())) { setName(""); return; }
     setName(""); edit({ contacts: [...cur.contacts, { name: n, kind: newKind }] });
+  };
+  const addNever = () => {
+    const n = never.trim();
+    setNever("");
+    if (n && !cur.neverAuto.some(x => x.toLowerCase() === n.toLowerCase())) edit({ neverAuto: [...cur.neverAuto, n] });
   };
   const saveBar = (
     <View style={{ marginTop: 12 }}>
@@ -213,6 +221,30 @@ export default function AutopilotScreen() {
         {heading("Check-in reminders")}
         <Body muted style={{ marginBottom: 8 }}>A reminder that drafts or messages are waiting. Android may delay it a little to save battery. The lock screen only says "You have drafts to review".</Body>
         <View style={{ flexDirection: "row", flexWrap: "wrap" }}>{INTERVALS.map(i => chip(i.label, cur.digestMinutes === i.m, () => edit({ digestMinutes: i.m })))}</View>
+        {saveBar}
+      </Card>
+
+      <Card style={{ marginBottom: 14 }}>
+        {heading("Safety rules for automatic replies")}
+        <Body muted style={{ marginBottom: 8 }}>These only change automatic replies. Anything they hold back becomes a draft for you to review.</Body>
+        <Text style={{ color: t.ink, fontSize: 14, fontWeight: "700", marginBottom: 4 }}>Never reply automatically to</Text>
+        {cur.neverAuto.length === 0 ? <Body muted>Nobody yet.</Body> : null}
+        {cur.neverAuto.map(n => (
+          <View key={n} style={{ flexDirection: "row", alignItems: "center" }}>
+            <Text style={{ color: t.ink, fontSize: 15, flex: 1 }}>{n}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${n}`} onPress={() => edit({ neverAuto: cur.neverAuto.filter(x => x !== n) })} style={{ padding: 8 }}><Text style={{ color: t.danger, fontSize: 16 }}>✕</Text></Pressable>
+          </View>
+        ))}
+        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 6 }}>
+          <TextInput accessibilityLabel="Name to never reply to automatically" value={never} onChangeText={setNever} onSubmitEditing={addNever} placeholder="Chat name, exactly as shown" placeholderTextColor={t.muted}
+            style={{ flex: 1, color: t.ink, backgroundColor: t.card, borderColor: t.line, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, marginRight: 8 }} />
+          <Button title="Add" variant="outline" onPress={addNever} style={{ minHeight: 40, paddingVertical: 8 }} />
+        </View>
+        <Text style={{ color: t.ink, fontSize: 14, fontWeight: "700", marginTop: 14, marginBottom: 6 }}>Quiet hours (no automatic replies)</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>{QUIET.map(q => chip(q.label, cur.quietStart === q.s && cur.quietEnd === q.e, () => edit({ quietStart: q.s, quietEnd: q.e })))}</View>
+        <Text style={{ color: t.ink, fontSize: 14, fontWeight: "700", marginTop: 8, marginBottom: 6 }}>Time to undo before an automatic reply is sent</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>{UNDO.map(u => chip(u.label, cur.undoSeconds === u.n, () => edit({ undoSeconds: u.n })))}</View>
+        <Body muted style={{ marginTop: 4 }}>A notification with an Undo button shows during this time. Undo stops the reply and keeps it as a draft.</Body>
         {saveBar}
       </Card>
 

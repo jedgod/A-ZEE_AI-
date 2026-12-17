@@ -26,12 +26,23 @@ data class AutopilotSettings(
     val contacts: List<Contact> = emptyList(),
     val paused: Boolean = false,
     val digestMinutes: Int = 0,
+    /** Names that are drafted for review but never answered automatically, whatever the mode. */
+    val neverAuto: List<String> = emptyList(),
+    /** Quiet hours as minutes after midnight; both -1 means off. No automatic replies are sent inside them (drafts still wait for review). */
+    val quietStart: Int = -1,
+    val quietEnd: Int = -1,
+    /** How long an automatic reply waits, with an Undo button, before it goes out. 0 sends at once. */
+    val undoSeconds: Int = DEFAULT_UNDO,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("mode", mode.key).put("reply", replyToMessages).put("defaultKind", defaultKind).put("paused", paused).put("digestMinutes", digestMinutes)
+        .put("quietStart", quietStart).put("quietEnd", quietEnd).put("undoSeconds", undoSeconds)
+        .put("neverAuto", JSONArray().also { a -> neverAuto.forEach { a.put(it) } })
         .put("contacts", JSONArray().also { a -> contacts.forEach { a.put(JSONObject().put("name", it.name).put("kind", it.kind)) } })
 
     companion object {
+        const val DEFAULT_UNDO = 30
+        val UNDO_CHOICES = listOf(0, 15, 30, 60)
         fun parse(json: JSONObject?): AutopilotSettings {
             if (json == null) return AutopilotSettings()
             val list = json.optJSONArray("contacts")
@@ -40,7 +51,13 @@ data class AutopilotSettings(
                 val name = c.optString("name").trim().take(80)
                 if (name.isEmpty()) null else Contact(name, if (c.optString("kind") == "professional") "professional" else "friend")
             }.distinctBy { AutopilotPolicy.norm(it.name) }.take(200)
+            val never = json.optJSONArray("neverAuto")
+            val neverAuto = (0 until (never?.length() ?: 0)).mapNotNull { i -> never!!.optString(i).trim().take(80).ifEmpty { null } }.distinctBy { AutopilotPolicy.norm(it) }.take(200)
+            val qs = json.optInt("quietStart", -1); val qe = json.optInt("quietEnd", -1)
+            val quietOk = qs in 0..1439 && qe in 0..1439 && qs != qe
             return AutopilotSettings(
+                neverAuto = neverAuto, quietStart = if (quietOk) qs else -1, quietEnd = if (quietOk) qe else -1,
+                undoSeconds = json.optInt("undoSeconds", DEFAULT_UNDO).let { if (it in UNDO_CHOICES) it else DEFAULT_UNDO },
                 mode = AutopilotMode.of(json.optString("mode")), replyToMessages = json.optBoolean("reply", true),
                 defaultKind = if (json.optString("defaultKind") == "professional") "professional" else "friend",
                 contacts = contacts, paused = json.optBoolean("paused", false),
@@ -104,7 +121,25 @@ object AutopilotPolicy {
         if (settings.mode == AutopilotMode.SELECTED && contact == null) return Decision.Ignore("not selected")
         if (msg.isGroup) return Decision.Ignore("group chat")
         val tone = (contact?.kind ?: settings.defaultKind).let { if (it == "professional") "professional" else "casual" }
-        return Decision.Draft(tone, auto = settings.mode == AutopilotMode.AUTO && !looksAutomated(msg.sender))
+        return Decision.Draft(tone, auto = settings.mode == AutopilotMode.AUTO && !looksAutomated(msg.sender) && !neverAuto(settings, msg.sender))
+    }
+
+    /** True when the user put this sender on the never-answer-automatically list. */
+    fun neverAuto(settings: AutopilotSettings, sender: String): Boolean {
+        val n = norm(sender)
+        return n.isNotEmpty() && settings.neverAuto.any { norm(it) == n }
+    }
+
+    /** True when [minuteOfDay] (0..1439) is inside the quiet hours; a window such as 22:00 to 07:00 wraps past midnight. */
+    fun inQuietHours(settings: AutopilotSettings, minuteOfDay: Int): Boolean {
+        val s = settings.quietStart; val e = settings.quietEnd
+        if (s < 0 || e < 0) return false
+        return if (s < e) minuteOfDay in s until e else minuteOfDay >= s || minuteOfDay < e
+    }
+
+    fun quietNow(settings: AutopilotSettings, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        return inQuietHours(settings, c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE))
     }
 
     private val ROBOT = Regex("""(?i)no[-_ ]?reply|do[-_ ]?not[-_ ]?reply|notification|alert|verify""")

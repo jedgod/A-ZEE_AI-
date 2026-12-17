@@ -111,6 +111,20 @@ object Notifier {
         manager(ctx).notify(d.id, b.build())
     }
 
+    private fun undoIntent(ctx: Context, id: Int): PendingIntent =
+        PendingIntent.getBroadcast(ctx, id + 500_000, Intent(ctx, AutopilotReceiver::class.java).setAction("undo").putExtra("id", id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    /** Shown while an automatic reply is held back: the user can tap Undo until it goes out. Lock screen shows nothing specific. */
+    fun postUndo(ctx: Context, d: PendingDraft, seconds: Int) {
+        channels(ctx)
+        val b = builder(ctx, DRAFTS).setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle("Replying to ${d.sender} in $seconds seconds").setContentText("${d.appLabel} · tap Undo to stop it and keep a draft")
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(generic(ctx, DRAFTS, "An automatic reply is about to be sent"))
+            .addAction(Notification.Action.Builder(null, "Undo", undoIntent(ctx, d.id)).build())
+        if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(seconds * 1000L + 2_000L)
+        manager(ctx).notify(d.id, b.build())
+    }
+
     fun newId() = nextId.incrementAndGet()
     fun peek(id: Int): PendingDraft? = synchronized(drafts) { drafts[id] }
     fun take(id: Int): PendingDraft? = synchronized(drafts) { drafts.remove(id) }
@@ -182,6 +196,8 @@ class AzNotificationListener : NotificationListenerService() {
     private val reported: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
 
     private var poller: java.util.concurrent.ScheduledFuture<*>? = null
+    private class Hold(val future: java.util.concurrent.ScheduledFuture<*>, val draft: PendingDraft)
+    private val holds = ConcurrentHashMap<Int, Hold>()
 
     override fun onListenerConnected() {
         connected = true; instance = this; Scheduler.apply(this, AutopilotStore.get(this).load().digestMinutes); catchUp()
@@ -285,7 +301,7 @@ class AzNotificationListener : NotificationListenerService() {
     }
 
     /** Sends an automatic reply now, or once the conversation's minute is up. Falls back to a draft when it cannot be sent. */
-    private fun deliver(d: PendingDraft, key: String, chat: String, waited: Boolean) {
+    private fun deliver(d: PendingDraft, key: String, chat: String, waited: Boolean, confirmed: Boolean = false) {
         if (latest[chat] != key) return                                                      // a follow-up arrived; its reply covers this one
         val store = AutopilotStore.get(this)
         val now = store.load()
@@ -293,11 +309,36 @@ class AzNotificationListener : NotificationListenerService() {
         // After waiting, the message must still be unread: the user may have answered it themselves.
         if (waited && activeNotifications.orEmpty().none { it.key == chat }) return
         if (now.mode == AutopilotMode.AUTO) {
+            // The user's own rules always win: never-answer list and quiet hours turn an automatic reply into an ordinary draft.
+            if (AutopilotPolicy.neverAuto(now, d.sender) || AutopilotPolicy.quietNow(now)) { post(d); return }
             val wait = AutoSendLimiter.waitMs(d.sender, System.currentTimeMillis())
-            if (wait > 0) { pool.schedule({ try { deliver(d, key, chat, true) } catch (_: Throwable) { } }, wait + 500, TimeUnit.MILLISECONDS); return }
+            if (wait > 0) { pool.schedule({ try { deliver(d, key, chat, true, confirmed) } catch (_: Throwable) { } }, wait + 500, TimeUnit.MILLISECONDS); return }
+            if (!confirmed && now.undoSeconds > 0) { holdForUndo(d, key, chat, now.undoSeconds); return }
             if (AutoSendLimiter.allow(d.sender, System.currentTimeMillis()) && Notifier.autoSend(this, d.action!!, d.sender, d.reply, d.appLabel)) { store.markAnswered(key); return }
         }
         post(d)
+    }
+
+    /** Holds an automatic reply for [seconds] with an Undo button; afterwards it is checked again and sent, or kept as a draft if anything changed. */
+    private fun holdForUndo(d: PendingDraft, key: String, chat: String, seconds: Int) {
+        Notifier.postUndo(this, d, seconds)
+        val future = pool.schedule({
+            try {
+                if (holds.remove(d.id) == null) return@schedule                           // undone meanwhile
+                Notifier.cancel(this, d.id)
+                deliver(d, key, chat, true, confirmed = true)
+            } catch (_: Throwable) { }
+        }, seconds.toLong(), TimeUnit.SECONDS)
+        holds[d.id] = Hold(future, d)
+    }
+
+    /** The user tapped Undo: nothing is sent, and the reply stays as a draft to review. */
+    private fun undoHold(id: Int) {
+        val hold = holds.remove(id) ?: return
+        hold.future.cancel(false)
+        val d = hold.draft
+        AutopilotStore.get(this).log("drafted", d.sender, "Undone, kept as a draft · ${d.appLabel}")
+        Notifier.postDraft(this, d)
     }
 
     private fun post(d: PendingDraft) {
@@ -334,6 +375,8 @@ class AzNotificationListener : NotificationListenerService() {
         @Volatile private var instance: AzNotificationListener? = null
         /** Called after the user changes Autopilot; does nothing when it is off, paused or not connected. */
         fun catchUpNow() { instance?.catchUp() }
+        /** True when an undo was pending for [id] and has been cancelled. */
+        fun undo(id: Int): Boolean { val l = instance ?: return false; val had = l.holds.containsKey(id); l.undoHold(id); return had }
     }
 }
 
@@ -342,6 +385,7 @@ class AutopilotReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
             "dismiss" -> Notifier.reviewDismiss(ctx, intent.getIntExtra("id", 0))
+            "undo" -> AzNotificationListener.undo(intent.getIntExtra("id", 0)).also { if (!it) Notifier.cancel(ctx, intent.getIntExtra("id", 0)) }
             "digest" -> remind(ctx, AutopilotStore.get(ctx))
         }
     }
@@ -349,7 +393,7 @@ class AutopilotReceiver : BroadcastReceiver() {
     /** A reminder only when there is something to review. It never contains message text on the lock screen. */
     private fun remind(ctx: Context, store: AutopilotStore) {
         val s = store.load()
-        if (s.mode == AutopilotMode.OFF || s.paused || s.digestMinutes == 0) return
+        if (s.mode == AutopilotMode.OFF || s.paused || s.digestMinutes == 0 || AutopilotPolicy.quietNow(s)) return
         val now = System.currentTimeMillis()
         val since = store.lastDigestMs.takeIf { it > 0 } ?: (now - s.digestMinutes * 60_000L)
         val msgs = RecentInbox.since(since)
