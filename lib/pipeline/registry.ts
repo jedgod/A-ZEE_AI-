@@ -125,6 +125,7 @@ export function routingCandidates(providers: Provider[], tenantId: string, capab
  */
 class HealthTracker {
   private failedAt = new Map<string, number>();
+  private coolFor = new Map<string, number>();
   private latencies = new Map<string, { values: number[]; at: number }>();
   static COOL_DOWN_MS = 5 * 60_000;
 
@@ -137,11 +138,12 @@ class HealthTracker {
     this.latencies.set(id, entry);
   }
 
-  failure(id: string) { this.failedAt.set(id, Date.now()); }
+  /** `coolMs` overrides the default cool-down for this failure (rate limit, timeout, no credit). */
+  failure(id: string, coolMs = HealthTracker.COOL_DOWN_MS) { this.failedAt.set(id, Date.now()); this.coolFor.set(id, coolMs); }
 
   coolingDown(id: string, now = Date.now()) {
     const at = this.failedAt.get(id);
-    return at !== undefined && now - at < HealthTracker.COOL_DOWN_MS;
+    return at !== undefined && now - at < (this.coolFor.get(id) ?? HealthTracker.COOL_DOWN_MS);
   }
 
   stats(id: string) {
@@ -151,7 +153,22 @@ class HealthTracker {
     return { p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))], at: entry.at, samples: sorted.length };
   }
 
-  reset() { this.failedAt.clear(); this.latencies.clear(); }
+  reset() { this.failedAt.clear(); this.coolFor.clear(); this.latencies.clear(); }
 }
 
 export const health = new HealthTracker();
+
+/**
+ * How long to rest a provider after a failure. Timeouts and 429s recover quickly; a 402 (no
+ * credit) or 401/403 (bad key) will not fix itself, so those providers are skipped for a long
+ * time instead of being retried on every request.
+ */
+export function cooldownFor(error: unknown): number {
+  const status = (error as { status?: unknown })?.status;
+  if (status === 402 || status === 401 || status === 403) return 10 * 60_000;
+  if (status === 429) return 60_000;
+  const name = (error as { name?: string })?.name;
+  const text = String((error as Error)?.message ?? "");
+  if (name === "TimeoutError" || name === "AbortError" || /timeout|aborted/i.test(text)) return 30_000;
+  return HealthTracker.COOL_DOWN_MS;
+}

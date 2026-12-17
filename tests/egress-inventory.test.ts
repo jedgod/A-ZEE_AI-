@@ -24,6 +24,7 @@ const APPROVED: Record<string, { kind: "ai-cloud" | "data" | "non-ai" | "referen
   "www.weatherapi.com": { kind: "reference", note: "link text" }, "openweathermap.org": { kind: "reference", note: "link text" }, "www.xweather.com": { kind: "reference", note: "link text" },
   "news.google.com": { kind: "data", note: "live news headlines (lib/pipeline/live-news.ts, ollamaOnly-gated)" },
   "exp.host": { kind: "non-ai", note: "Expo push for price alerts (monitor worker, paused in private mode)" },
+  "api.heygen.com": { kind: "ai-cloud", note: "video provider (lib/video-heygen.ts, ollamaOnly-gated)" }, "api.fish.audio": { kind: "ai-cloud", note: "voice for video (lib/video-heygen.ts, ollamaOnly-gated)" },
   "queue.fal.run": { kind: "ai-cloud", note: "video provider (lib/video-provider.ts)" }, "api.sightengine.com": { kind: "ai-cloud", note: "AI-image detection (lib/vision/detect.ts)" }, "vision.googleapis.com": { kind: "ai-cloud", note: "public image discovery, consent-gated and ollamaOnly-gated (lib/vision/providers.ts)" },
   "cv.iptc.org": { kind: "reference", note: "IPTC digital-source-type identifier compared against signed credentials (lib/vision/detect.ts); never fetched" },
   "interactive-examples.mdn.mozilla.net": { kind: "reference", note: "sample URL text" },

@@ -99,7 +99,7 @@ export class NotPermittedError extends Error {
 }
 
 /** Progress events for streaming delivery (12): stage changes and 07 tool calls. No content. */
-export type PipelineStage = "preprocess" | "search" | "tools" | "plan" | "generate" | "validate" | "deliver";
+export type PipelineStage = "preprocess" | "search" | "tools" | "plan" | "generate" | "validate" | "deliver" | "retrying";
 export type PipelineEvent = { type: "status"; stage: PipelineStage } | ({ type: "tool" } & ToolEvent);
 export type AnswerOptions = {
   signal?: AbortSignal; onEvent?: (event: PipelineEvent) => void;
@@ -308,7 +308,7 @@ export async function answerChat(
     runCostOptimizer(candidates, requirements, maxUsd);
     let fastest: string | undefined;
     try { fastest = runLatencyOptimizer(candidates, requirements, Number(process.env.AZ_LATENCY_TARGET_MS) || 20_000).id; } catch { /* not enough fresh telemetry yet */ }
-    const router = createRouter({ providers, primary: decision.model.id, fastest, actor, requestId, ops, inputTokens, signal: options.signal });
+    const router = createRouter({ providers, primary: decision.model.id, fastest, actor, requestId, ops, inputTokens, signal: options.signal, onRetry: () => stage("retrying") });
     const adapter = router.reliability(); // ModelAdapter for the 08/09/10 modules
 
     // 06 prompt engine: policy system prompt, persona, developer profile, guardrails, pipeline notes,

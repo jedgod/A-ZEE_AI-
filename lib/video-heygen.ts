@@ -1,5 +1,6 @@
 import "server-only";
 import { httpsUrl } from "@/lib/video-jobs";
+import { ollamaOnly, requireCloudInferenceAllowed } from "@/lib/pipeline/privacy";
 
 // HeyGen (talking-avatar video from a script) with Fish Audio as the voice. Server-side only: the keys never leave the server.
 // HeyGen's v1/v2 endpoints are retired; this uses v3. The script is spoken by Fish Audio when FISH_API_KEY is set (the audio is
@@ -11,13 +12,14 @@ const FISH = "https://api.fish.audio";
 export const heygenKey = () => process.env.HEYGEN_API_KEY?.trim() || "";
 export const fishKey = () => process.env.FISH_API_KEY?.trim() || "";
 /** HeyGen needs to know which avatar speaks; without one the job is not sent to HeyGen. */
-export const heygenReady = () => !!heygenKey() && !!process.env.HEYGEN_AVATAR_ID?.trim();
+export const heygenReady = () => !ollamaOnly() && !!heygenKey() && !!process.env.HEYGEN_AVATAR_ID?.trim();
 
 type Fetch = typeof fetch;
 const headers = () => ({ "X-Api-Key": heygenKey(), Accept: "application/json" });
 
 /** Fish Audio text-to-speech. Returns mp3 bytes. */
 export async function fishSpeech(text: string, fetchImpl: Fetch = fetch): Promise<Uint8Array> {
+  requireCloudInferenceAllowed();
   const reference = process.env.FISH_REFERENCE_ID?.trim();
   const res = await fetchImpl(`${FISH}/v1/tts`, {
     method: "POST",
@@ -53,6 +55,7 @@ async function createVideo(body: Record<string, unknown>, fetchImpl: Fetch): Pro
 
 /** Starts a HeyGen avatar video that says [script]. Returns HeyGen's video id. */
 export async function submitToHeygen(script: string, opts: { resolution?: string | null }, fetchImpl: Fetch = fetch): Promise<string> {
+  requireCloudInferenceAllowed();
   const base = {
     type: "avatar", avatar_id: process.env.HEYGEN_AVATAR_ID!.trim(), title: script.slice(0, 60),
     ...(opts.resolution === "1080p" ? { resolution: "1080p" } : {}),
@@ -70,6 +73,7 @@ export type HeygenState = { state: "running" } | { state: "completed"; url: stri
 
 /** HeyGen's current state for a video. Its video link is short-lived, so the app asks again rather than keeping an old one. */
 export async function heygenStatus(videoId: string, fetchImpl: Fetch = fetch): Promise<HeygenState> {
+  requireCloudInferenceAllowed();
   if (!/^[A-Za-z0-9_-]{4,100}$/.test(videoId)) return { state: "gone" };
   const res = await fetchImpl(`${HEYGEN}/v3/videos/${videoId}`, { headers: headers(), signal: AbortSignal.timeout(15_000) });
   if (!res.ok) return res.status >= 400 && res.status < 500 && res.status !== 429 ? { state: "gone" } : { state: "running" };

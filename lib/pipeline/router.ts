@@ -5,7 +5,7 @@ import { runModelPerformance } from "@/14_OBSERVABILITY/model_performance/module
 import type { ModelAdapter } from "@/lib/reliability/contracts";
 import type { RequestActor } from "./actor";
 import type { OperationsLog } from "./operations";
-import { health, type Provider } from "./registry";
+import { cooldownFor, health, type Provider } from "./registry";
 
 const tokensOf = (chars: number) => Math.max(1, Math.ceil(chars / 4));
 
@@ -33,6 +33,7 @@ export function createRouter(ctx: {
   requestId: string;
   ops: OperationsLog;
   inputTokens: number;
+  onRetry?: () => void;     // a provider failed and the next one is being tried (UI: busy, retrying)
   signal?: AbortSignal;     // client disconnect / Stop: cancels in-flight provider calls
 }) {
   const allowedModels = new Set(ctx.providers.map(p => p.id));
@@ -63,10 +64,11 @@ export function createRouter(ctx: {
           return result;
         } catch (error) {
           const ms = performance.now() - t0;
-          health.failure(provider.id);
+          health.failure(provider.id, cooldownFor(error));
           await runModelPerformance(ctx.actor.auth, { requestId: ctx.requestId, modelId: provider.id, durationMs: ms, inputTokens: ctx.inputTokens, outputTokens: 0, outcome: "failure" }, allowedModels, ctx.ops.repository);
           console.warn(`AI provider ${provider.label} failed: ${(error as Error).message?.slice(0, 200)}`);
           if (signal.aborted) throw error;
+          try { ctx.onRetry?.(); } catch { /* a closed stream must not change routing */ }
           // A failing provider (quota, bad key, outage) is treated as unavailable; try the next one.
           throw new DispatchError("transient", `${provider.id} unavailable`);
         }

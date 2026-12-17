@@ -46,6 +46,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGE_LABELS: Record<string, string> = {
   preprocess: "Reading your message…", search: "Searching your sources…", tools: "Deciding on tools…",
   plan: "Planning the answer…", generate: "Writing the answer…", validate: "Checking the answer…", deliver: "Finishing…",
+  retrying: "Busy, retrying…",
 };
 const TOOL_LABELS: Record<string, string> = { calculator: "the calculator", search: "search" };
 const STYLE_LABELS: Record<AnswerStyle, string> = { default: "Tone · Default", concise: "Concise", detailed: "Detailed", professional: "Professional", friendly: "Friendly", technical: "Technical" };

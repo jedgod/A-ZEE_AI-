@@ -1,4 +1,5 @@
 // Image generation through OpenRouter's /images endpoint. Server-side only: the key never leaves the server.
+import { ollamaOnly } from "./privacy";
 // Text chat already goes through lib/pipeline/registry.ts; this adds only the image route.
 
 const BASE_URL = "https://openrouter.ai/api/v1";
@@ -21,6 +22,7 @@ export async function generateImage(
   options: ImageOptions = {},
   deps: { fetchImpl?: Fetch; env?: Record<string, string | undefined>; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ image: GeneratedImageResult; usage: unknown }> {
+  if (ollamaOnly()) throw new ImageError("Image generation isn't configured.", 503, "NOT_CONFIGURED");
   const env = deps.env ?? process.env;
   const key = env.OPENROUTERAI_API_KEY?.trim();
   if (!key) throw new ImageError("Image generation isn't configured.", 503, "NOT_CONFIGURED");
