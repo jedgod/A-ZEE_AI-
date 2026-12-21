@@ -1,0 +1,16 @@
+// Cloudflare deployment of the web app (Workers Paid plan, Containers). See ../DEPLOY.md.
+{
+  "name": "az-ai-web",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-01",
+  "containers": [
+    { "class_name": "WebContainer", "scheduling_policy": "durable_object", "images": { "base": { "dockerfile": "./Dockerfile" } } }
+  ],
+  "durable_objects": { "bindings": [{ "name": "WEB", "class_name": "WebContainer" }] },
+  "exports": { "WebContainer": { "type": "durable-object", "storage": "sqlite" } },
+  "observability": { "enabled": true },
+  // Keep variables that were added in the Cloudflare dashboard.
+  "keep_vars": true
+  // Price alerts: uncomment to check every 2 minutes. This keeps the container awake all the time, which costs more.
+  // ,"triggers": { "crons": ["*/2 * * * *"] }
+}

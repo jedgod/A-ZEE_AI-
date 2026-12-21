@@ -8,6 +8,7 @@
     "monitor:worker": "node scripts/monitor-tick.cjs",
     "build": "node --require ./scripts/windows-fs-compat.cjs node_modules/next/dist/bin/next build",
     "start": "next start --hostname localhost",
+    "deploy:cloudflare": "npx --yes wrangler@4.176.2 deploy",
     "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test",
     "db:migrate": "node scripts/migrate.cjs",

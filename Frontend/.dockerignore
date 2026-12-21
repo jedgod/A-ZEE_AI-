@@ -18,3 +18,8 @@ qorlla-ollama-integration/
 AZTrade-Unified/
 AZTrade-Unified-step3/
 tsconfig.tsbuildinfo
+.wrangler/
+deploy/
+tests/
+secrets*/
+cloudflare-secrets*.json

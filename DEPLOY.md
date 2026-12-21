@@ -2,13 +2,25 @@
 
 | Folder | What is in it | Where it goes |
 |---|---|---|
-| `Frontend/` | The Next.js web app: screens **and** its `/api` routes | Vercel |
+| `Frontend/` | The Next.js web app: screens **and** its `/api` routes | Cloudflare (Containers) |
 | `Backend/database/migrations/` | SQL for the web app's database | Supabase |
 | `Backend/pipeline-api/` | Python retrieval service (optional) | A container host |
 | `MobileApp/` | Expo app for iOS and Android | EAS |
 
 The web app's API routes stay inside `Frontend/` so that sign-in cookies and same-origin checks keep working.
 Other folders at the repository root are not part of any deployment.
+
+## How the web app runs on Cloudflare
+
+The app uses native code (`sharp`, `c2pa-node`), which ordinary Cloudflare Workers cannot run. So the app runs as it is, in a
+Docker container (`Frontend/Dockerfile`), and a small Worker (`Frontend/cloudflare/worker.js`) in front of it starts the
+container on demand and forwards every request. Configuration is in `Frontend/wrangler.jsonc`.
+
+- **One container instance** (`basic`: 1 GiB memory), so in-memory state behaves as on a single server.
+- It **sleeps after 30 minutes without traffic**. The first request after that takes several seconds while it starts.
+- The Worker overwrites `X-Forwarded-For` with the visitor's real address, which the app's rate limits rely on.
+- Every Worker variable and secret is passed to the app as an environment variable.
+- Needs the **Workers Paid plan** ($5/month, plus usage for the container).
 
 ## 1. Supabase
 
@@ -17,7 +29,7 @@ Other folders at the repository root are not part of any deployment.
    Data API on, anyone holding the project's anon key may be able to read and write the tables. The app connects to
    PostgreSQL directly and does not use that API.
 3. Copy the **Session pooler** connection string (port 5432). The price monitor uses a session lock, which the
-   transaction pooler (6543) does not keep.
+   transaction pooler (6543) does not keep. The pooler also works over IPv4.
 4. Download the database CA certificate (Project Settings > Database > SSL).
 5. Create the tables from your PC, in PowerShell:
 
@@ -31,40 +43,56 @@ npm run db:migrate
 
 This creates an empty database. It does not copy the data in your local one.
 
-## 2. Vercel
+## 2. Cloudflare
 
-1. Import the Git repository and set **Root Directory** to `Frontend`.
-2. Add the variables from `Frontend/.env.example`. At minimum: `APP_ORIGIN` (your exact `https://` address, no trailing
-   slash), `DATABASE_URL`, `POSTGRES_SSL=true`, `POSTGRES_CA` (the certificate text), plus the keys for the features you use.
-3. Deploy.
+You need: a Cloudflare account on the Workers Paid plan, **Docker running** on your PC, and **Node 22.19 or newer**
+(`node --version`).
 
-Each serverless instance opens up to 10 database connections (`Frontend/lib/admin/db.ts`), and the session pooler has a
-limit. Watch the connection count as traffic grows.
+1. Sign in once: `npx wrangler@4.176.2 login`
+2. Deploy: from `Frontend/`, run `npm run deploy:cloudflare`. This builds the image, uploads it and creates the Worker
+   (named `az-ai-web`). The first run takes a while.
+3. Add your settings as secrets. Copy `Frontend/.env.example`, keep only the names you use, fill in values, and save it as
+   `Frontend/cloudflare-secrets.json` in this shape (this file is git-ignored; never commit it):
 
-### What does not work on Vercel as the code stands
+```json
+{
+  "APP_ORIGIN": "https://your-domain.example",
+  "DATABASE_URL": "postgresql://...",
+  "POSTGRES_SSL": "true",
+  "POSTGRES_CA": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"
+}
+```
+
+   then run `npx wrangler@4.176.2 secret bulk cloudflare-secrets.json`.
+   `APP_ORIGIN` must be exactly the address people use, with `https://` and no trailing slash. Each value can be at most
+   5 KB, and a Worker can hold 128 of them.
+4. Attach your domain: Cloudflare dashboard > Workers & Pages > `az-ai-web` > Settings > Domains & Routes.
+5. Open the site. The container reads secrets when it starts, so after changing any secret, deploy again or wait for the
+   container to sleep.
+
+Use `npx wrangler@4.176.2 tail` to watch logs.
+
+### What does not work on Cloudflare as the code stands
 
 | Feature | Why |
 |---|---|
-| Uploads over about 4.5 MB | Vercel limits the request body. The app allows documents to 8 MB, photos to 10 MB and video to 50 MB. |
-| AI Code Agent | It reads and writes repositories on the server's own disk. |
-| Price-alert monitor | It needs a scheduler to `POST /api/internal/monitor-tick` with the `x-worker-secret` header. See `Frontend/ecosystem.config.cjs`. |
-| Local Ollama models | There is no Ollama server on Vercel. |
+| AI Code Agent | It reads and writes repositories on the server's disk, which is erased whenever the container sleeps. |
+| Local Ollama models | There is no Ollama server there. |
+| Price-alert monitor | Off by default. Enable the cron line in `wrangler.jsonc` to check every 2 minutes, which keeps the container awake and costs more. |
+| Uploads over 100 MB | Cloudflare's limit. The app's own limits (50 MB video) are below it. |
 
-Long AI answers are also subject to your Vercel plan's function time limit. Test them after deploying.
+Not yet confirmed on a live deployment: that the container can reach Supabase. The Worker allows outbound internet
+(`enableInternet: true`), but Cloudflare's docs do not spell out outbound database connections. After deploying, open
+`/api/me/access`; a JSON answer means the database connection works.
 
-## 3. Cloudflare
-
-Use Cloudflare for your domain's DNS and point it at Vercel as Vercel's domain screen instructs. Start with the record
-set to "DNS only". The web app is not set up to run on Cloudflare Workers.
-
-## 4. pipeline-api (optional)
+## 3. pipeline-api (optional)
 
 The web app works without it. To use it, build `Backend/pipeline-api/Dockerfile` on a container host with enough memory
 for the spaCy `en_core_web_lg` model. Give it its own database (the `vector` extension is required; a second Supabase
-project works, with a `postgresql+asyncpg://` address). Set its variables from `.env.example` there, then set
-`PIPELINE_API_URL` and `PIPELINE_API_TOKEN` in Vercel.
+project works, with a `postgresql+asyncpg://` address). Set its variables from `.env.example` there, then add
+`PIPELINE_API_URL` and `PIPELINE_API_TOKEN` to the Cloudflare secrets.
 
-## 5. MobileApp
+## 4. MobileApp
 
 In `MobileApp/eas.json`, replace the placeholder `EXPO_PUBLIC_API_URL` in the `staging` and `production` profiles with your
 web address, then run `eas build` from inside `MobileApp/`.

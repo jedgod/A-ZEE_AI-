@@ -27,3 +27,6 @@ secrets-staging/
 *.jks
 secrets*/
 last-token.json
+.wrangler/
+.dev.vars*
+cloudflare-secrets*.json
