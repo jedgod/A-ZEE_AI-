@@ -49,8 +49,10 @@ You need: a Cloudflare account on the Workers Paid plan, **Docker running** on y
 (`node --version`).
 
 1. Sign in once: `npx wrangler@4.176.2 login`
-2. Deploy: from `Frontend/`, run `npm run deploy:cloudflare`. This builds the image, uploads it and creates the Worker
-   (named `az-ai-web`). The first run takes a while.
+2. Deploy: from `Frontend/`, run `npm run deploy:cloudflare`. This builds the image on your PC, uploads it and creates the
+   Worker (named `az-ai-web`). **Docker needs free CPU for this**: on a PC running many containers the build was
+   still unfinished after an hour. Quit Docker's other containers first (`docker ps` lists them). The app compile
+   alone takes about 2 minutes on an idle machine.
 3. Add your settings as secrets. Copy `Frontend/.env.example`, keep only the names you use, fill in values, and save it as
    `Frontend/cloudflare-secrets.json` in this shape (this file is git-ignored; never commit it):
 

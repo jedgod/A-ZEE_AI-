@@ -1,5 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+// Behind a proxy (Cloudflare) the server only knows its own internal address, so redirects are built on the public APP_ORIGIN.
+function redirectTo(request: NextRequest, path: string, search: string) {
+  const configured = process.env.APP_ORIGIN?.replace(/\/+$/, "");
+  const url = new URL(path, configured || request.nextUrl.origin);
+  url.search = search;
+  return NextResponse.redirect(url);
+}
+
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -9,10 +17,7 @@ export function middleware(request: NextRequest) {
         return NextResponse.json({ error: "SESSION_REQUIRED" }, { status: 401 });
       }
       // Staff sign in at /login (same sessions as /operations), then come back here.
-      const url = request.nextUrl.clone();
-      url.pathname = "/login";
-      url.search = `?next=${encodeURIComponent(pathname)}`;
-      return NextResponse.redirect(url);
+      return redirectTo(request, "/login", `?next=${encodeURIComponent(pathname)}`);
     }
   }
 
@@ -21,10 +26,7 @@ export function middleware(request: NextRequest) {
   if (pathname.startsWith("/operations") || pathname.startsWith("/api/operations")) {
     if (!request.cookies.has("az_session")) {
       if (pathname.startsWith("/api/")) return NextResponse.json({ error: "SIGN_IN_REQUIRED" }, { status: 401 });
-      const url = request.nextUrl.clone();
-      url.pathname = "/login";
-      url.search = `?next=${encodeURIComponent(pathname)}`;
-      return NextResponse.redirect(url);
+      return redirectTo(request, "/login", `?next=${encodeURIComponent(pathname)}`);
     }
   }
 
