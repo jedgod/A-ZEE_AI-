@@ -1,0 +1,70 @@
+{
+  "expo": {
+    "name": "A-Zee",
+    "slug": "azee",
+    "scheme": "azee",
+    "version": "1.1.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.azee.app",
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSSpeechRecognitionUsageDescription": "Allow A-Zee to turn your speech into text.",
+        "NSMicrophoneUsageDescription": "Allow A-Zee to use the microphone for voice dictation and voice mode."
+      },
+      "buildNumber": "2"
+    },
+    "android": {
+      "package": "com.azee.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#047857",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "versionCode": 2,
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-status-bar",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#f7f6f3",
+          "imageWidth": 200
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow A-Zee to use the microphone for voice dictation and voice mode.",
+          "speechRecognitionPermission": "Allow A-Zee to turn your speech into text."
+        }
+      ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "50ff9fa3-dc7f-4df4-bca3-af10b02541c2"
+      }
+    },
+    "owner": "guardalert"
+  }
+}

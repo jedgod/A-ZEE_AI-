@@ -1,5 +1,5 @@
 node_modules/
-.next/
+.next*/
 out/
 coverage/
 .env*
@@ -9,12 +9,12 @@ npm-debug.log*
 test-results/
 playwright-report/
 runtime-logs/
-azee-connect/integrations/vscode/dist/
+Frontend/azee-connect/integrations/vscode/dist/
 *.vsix
 __pycache__/
 *.pyc
 !.env.example
-pipeline-api/.venv/
+Backend/pipeline-api/.venv/
 .pytest_cache/
 .mirror/
 secrets-staging/
