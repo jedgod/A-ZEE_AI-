@@ -102,6 +102,17 @@ project works, with a `postgresql+asyncpg://` address). Set its variables from `
 In `MobileApp/eas.json`, replace the placeholder `EXPO_PUBLIC_API_URL` in the `staging` and `production` profiles with your
 web address, then run `eas build` from inside `MobileApp/`.
 
+### In-app subscriptions (RevenueCat)
+
+The mobile app sells **A-Zee Pro** through RevenueCat (entitlement `azee_pro`; products `monthly`, `yearly`, `lifetime`).
+A purchase reaches the server through a webhook, which moves the account to one plan.
+
+1. RevenueCat dashboard: create the entitlement `azee_pro`, attach the three products, and put them in the **default offering** (packages Monthly, Annual, Lifetime). Design a paywall for that offering (Paywalls) and turn on Customer Center.
+2. Webhook: Integrations > Webhooks. URL `https://<your domain>/api/webhooks/revenuecat`. Set the **Authorization header** to a random string of 32+ characters and save the same string as the Worker secret `REVENUECAT_WEBHOOK_SECRET`.
+3. Optional: `REVENUECAT_PLAN_ID` picks which plan a purchase grants (default `plus`).
+4. `eas.json` carries the **Test Store** key for development and preview builds. A production build needs the real key from RevenueCat (`appl_...` for iOS) in `EXPO_PUBLIC_REVENUECAT_API_KEY`: a Test Store key must not ship to the stores.
+5. The native module is new, so make a new development build (`eas build --profile development-ios`) before testing on the phone.
+
 ## Running locally
 
 | Task | Where | Command |

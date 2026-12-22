@@ -10,3 +10,9 @@ export const API_CONFIGURED = /^https?:\/\/[^/\s]+/.test(API_URL);
 
 export const MAX_MESSAGE_CHARACTERS = 20_000; // the server's limit for one message
 export const MAX_CONTEXT_MESSAGES = 24;       // the server's limit for one request
+
+// RevenueCat (in-app purchases). Use the Test Store key (test_...) for development builds only; store builds need the
+// platform key from RevenueCat (appl_... for iOS, goog_... for Android). Leave it empty to hide the subscription screen.
+export const REVENUECAT_API_KEY = process.env.EXPO_PUBLIC_REVENUECAT_API_KEY ?? "";
+/** The RevenueCat entitlement that unlocks the paid plan (the server maps it to a plan in /api/webhooks/revenuecat). */
+export const PRO_ENTITLEMENT = "azee_pro";

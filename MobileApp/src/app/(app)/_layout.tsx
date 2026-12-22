@@ -29,6 +29,7 @@ export default function AppLayout() {
       <Stack.Screen name="keyboard" options={{ headerShown: true, headerLeft: () => <BackButton />, title: "AZLinqext keyboard" }} />
       <Stack.Screen name="review" options={{ headerShown: true, headerLeft: () => <BackButton />, title: "Review draft" }} />
       <Stack.Screen name="autopilot" options={{ headerShown: true, headerLeft: () => <BackButton />, title: "Autopilot" }} />
+      <Stack.Screen name="subscription" options={{ headerShown: true, headerLeft: () => <BackButton />, title: "Subscription" }} />
       <Stack.Screen name="delete-account" options={{ headerShown: true, title: "Delete account", presentation: "modal" }} />
     </Stack>
   );

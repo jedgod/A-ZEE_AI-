@@ -5,6 +5,7 @@ import { BackBar, Body, Button, Card, ErrorText, Field, Screen, Title } from "@/
 import { InputSettings } from "@/components/input-settings";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { usePurchases } from "@/lib/purchases";
 import { useTheme } from "@/lib/theme";
 
 type AccountInfo = { account: { name: string; email: string; planName: string } | null; links: { terms: string | null; privacy: string | null; help: string | null } };
@@ -13,6 +14,7 @@ export default function Account() {
   const t = useTheme();
   const router = useRouter();
   const { user, signOut, forget } = useAuth();
+  const purchases = usePurchases();
   const [info, setInfo] = useState<AccountInfo | null>(null);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -44,7 +46,8 @@ export default function Account() {
           <Text style={{ flexShrink: 1, color: t.ink, fontSize: 16, fontWeight: "700" }}>{user?.name ?? "Account"}</Text>
           <Text style={{ color: t.accent, fontSize: 16, fontWeight: "700" }}>{info?.account?.planName ?? "…"}</Text>
         </View>
-        <Body muted style={{ marginTop: 4, fontSize: 13 }}>Plan changes are made on the A-Zee website.</Body>
+        <Body muted style={{ marginTop: 4, fontSize: 13 }}>{purchases.available ? "Subscribe or manage your plan here, or on the A-Zee website." : "Plan changes are made on the A-Zee website."}</Body>
+        {purchases.available ? <Button title={purchases.pro ? "Manage subscription" : "Upgrade to A-Zee Pro"} onPress={() => router.push("/subscription")} style={{ marginTop: 10 }} /> : null}
       </Card>
 
       <Card style={{ marginBottom: 10, paddingVertical: 0 }}>
