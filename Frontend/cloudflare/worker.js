@@ -17,7 +17,7 @@ export class WebContainer extends DurableObject {
       await this.ready();
     } catch (error) {
       console.error("container start failed", error);
-      return new Response("The app is starting. Please try again in a few seconds.", { status: 503, headers: { "Retry-After": "5" } });
+      return new Response("The app is still starting. Please try again in a moment.", { status: 503, headers: { "Retry-After": "5" } });
     }
     const url = new URL(request.url);
     url.protocol = "http:";
@@ -42,7 +42,7 @@ export class WebContainer extends DurableObject {
       container.start({ image: container.images.base, instance: "basic", enableInternet: true, env: { ...env, TRUST_PROXY: "true" } });
     }
     await container.setInactivityTimeout(IDLE_MS);
-    for (let attempt = 0; attempt < 150; attempt++) {
+    for (let attempt = 0; attempt < 600; attempt++) {
       try {
         await container.getTcpPort(PORT).fetch("http://container/favicon.ico");
         return;
@@ -50,7 +50,7 @@ export class WebContainer extends DurableObject {
         await new Promise(resolve => setTimeout(resolve, 200));
       }
     }
-    throw new Error("the app did not answer within 30 seconds");
+    throw new Error("the app did not answer within 2 minutes");
   }
 }
 

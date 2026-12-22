@@ -17,7 +17,9 @@ Docker container (`Frontend/Dockerfile`), and a small Worker (`Frontend/cloudfla
 container on demand and forwards every request. Configuration is in `Frontend/wrangler.jsonc`.
 
 - **One container instance** (`basic`: 1 GiB memory), so in-memory state behaves as on a single server.
-- It **sleeps after 30 minutes without traffic**. The first request after that takes several seconds while it starts.
+- It **sleeps after 30 minutes without traffic**. The first request after that waits while it starts (about 30 seconds in a
+  test on a PC; the Worker waits up to 2 minutes). If that is too slow, or pages feel sluggish, change `instance: "basic"`
+  in `cloudflare/worker.js` to `"standard-1"` (twice the CPU, 4 GiB memory, higher cost).
 - The Worker overwrites `X-Forwarded-For` with the visitor's real address, which the app's rate limits rely on.
 - Every Worker variable and secret is passed to the app as an environment variable.
 - Needs the **Workers Paid plan** ($5/month, plus usage for the container).
@@ -83,7 +85,8 @@ Use `npx wrangler@4.176.2 tail` to watch logs.
 | Price-alert monitor | Off by default. Enable the cron line in `wrangler.jsonc` to check every 2 minutes, which keeps the container awake and costs more. |
 | Uploads over 100 MB | Cloudflare's limit. The app's own limits (50 MB video) are below it. |
 
-Not yet confirmed on a live deployment: that the container can reach Supabase. The Worker allows outbound internet
+Tested on a PC (the image, the Worker's forwarding code, headers, redirects, `sharp` and `c2pa-node`, and a database
+connection from inside the container). Not confirmed on a live Cloudflare deployment: that the container can reach Supabase. The Worker allows outbound internet
 (`enableInternet: true`), but Cloudflare's docs do not spell out outbound database connections. After deploying, open
 `/api/me/access`; a JSON answer means the database connection works.
 
